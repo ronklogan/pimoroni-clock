@@ -1,1 +1,3 @@
-Use Thonny to connect to and edit the source files
+Use Thonny to connect to and edit the source files.
+
+Copy secrets.example.py to `secrets.py` and edd the WifI network name and password. Also set the UTC offset to local time. Mabe some day I'll make that part automatic....
