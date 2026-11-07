@@ -1,0 +1,23 @@
+# Local secrets (Wi-Fi credentials) - copy secrets.example.py to secrets.py
+secrets.py
+
+# macOS
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+Icon?
+
+# iCloud duplicate files (e.g. "main 2.py")
+* [0-9].*
+*.icloud
+
+# Python
+__pycache__/
+*.py[cod]
+*.mpy
+
+# Editors
+.vscode/
+.idea/
+*.swp

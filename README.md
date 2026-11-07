@@ -1,0 +1,1 @@
+Use Thonny to connect to and edit the source files

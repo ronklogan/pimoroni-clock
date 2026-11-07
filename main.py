@@ -1,0 +1,298 @@
+# ICON schedule
+# NAME Bedroom Clock
+# DESC Bedroom clock
+
+import time
+import secrets
+import ntptime
+from presto import Presto
+from touch import Button
+from picovector import ANTIALIAS_BEST, PicoVector, Polygon, Transform
+
+STEP = 0.05
+PADDING = 10
+COLON_PADDING = 20
+
+DIMMED_VALUE = 0.4
+DIM_HOUR_ON = 21
+DIM_HOUR_OFF = 5
+
+SHADOW_VALUE = 0.3
+SHADOW_OFFSET = 5
+
+MONTHS = ('', 'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC')
+WEEKDAYS = ('MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN')
+COLON_TEXT = ":"
+
+BLACK_COLOR = (0.0, 0.0, 0.0)
+WHITE_COLOR = (0.0, 0.0, 1.0)
+
+RED_COLOR = (0.0, 1.0, 1.0)
+AMBER_COLOR = (0.125, 1.0, 1.0)
+GREEN_COLOR = (0.33, 1.0, 1.0)
+BLUE_COLOR = (0.66, 1.0, 1.0)
+
+COLORS = (AMBER_COLOR, RED_COLOR, GREEN_COLOR, BLUE_COLOR)
+COLOR_COUNT = len(COLORS)
+
+# Setup for the Presto display
+presto = Presto(ambient_light=False, full_res=True)
+touch = presto.touch
+display = presto.display
+vector = PicoVector(display)
+
+def set_time_font():
+    vector.set_font("OpenSans-ExtraBold.af", 200)
+    vector.set_font_align(0)
+    
+def set_aux_font():
+    vector.set_font("OpenSans-SemiBold.af", 72)
+    vector.set_font_align(0)
+    vector.set_font_line_height(80)
+
+presto.set_backlight(0.2)
+display.set_font("bitmap8")
+vector.set_antialiasing(ANTIALIAS_BEST)
+set_time_font()
+
+# Set TIMEZONE_OFFSET in secrets.py (as integer of hours from UTC)
+TIMEZONE_OFFSET = getattr(secrets, 'TIMEZONE_OFFSET', 0)
+time_zone_offset = TIMEZONE_OFFSET * 3600 # convert to seconds
+#time.tz("PST8PDT,M3.2.0,M11.1.0")
+
+# current time and action flags
+first_render = True
+day_change = False
+hour_change = False
+minute_change = False
+second_tick = False
+touch_down = False
+
+# Constants
+WIDTH, HEIGHT = display.get_bounds()
+CX = WIDTH // 2
+CY = HEIGHT // 2
+
+PENS_BRIGHT = tuple(map(lambda color: display.create_pen_hsv(*color), COLORS))
+PENS_DIMMED = tuple(map(lambda color: display.create_pen_hsv(color[0], color[1], DIMMED_VALUE), COLORS))
+PENS_SHADOW = tuple(map(lambda color: display.create_pen_hsv(color[0], color[1], SHADOW_VALUE), COLORS))
+BLACK_PEN = display.create_pen_hsv(*BLACK_COLOR)
+WHITE_PEN = display.create_pen_hsv(*WHITE_COLOR)
+
+# states
+current_time = (0, 0, 0)
+color_index = 0
+led_color = (COLORS[0][0], COLORS[0][1], 0.0)
+dimmed = False
+
+def get_pen():
+    return (PENS_DIMMED if dimmed else PENS_BRIGHT)[color_index]
+
+def get_shadow_pen():
+    return PENS_SHADOW[color_index]
+
+def clear_screen():
+    display.set_pen(BLACK_PEN)
+    display.clear()
+    presto.update()
+
+def show_message(text):
+    display.set_pen(BLACK_PEN)
+    display.clear()
+    display.set_pen(WHITE_PEN)
+    display.text(f"{text}", 5, 10, WIDTH, 2)
+    presto.update()
+
+def failure(message):
+    while True:
+        show_message(message)
+
+# Set the correct time using the NTP service
+def set_time(loopOnFail):
+    try:
+        # set RTC to UTC via the ntp service
+        ntptime.settime()
+    except OSError as e:
+        if loopOnFail:
+            failure(f"Unable to get time.\n\nCheck your network try again.\n\n{e}")
+
+# Clear the screen and set a message before the network call is made
+show_message("Connecting...")
+
+try:
+    wifi = presto.connect()
+    time.sleep(5)
+except ValueError as e:
+    failure(e)
+except ImportError as e:
+    failure(e)
+
+show_message("Getting time...")
+set_time(False)
+
+clear_screen()
+
+# Make background as a button (so you can tap anywhere), used to switch colors
+bg = Button(0, 0, WIDTH, HEIGHT)
+
+hour_box = Polygon()
+hour_box.rectangle(CX, 0, CX, CY)
+
+minute_box = Polygon()
+minute_box.rectangle(CX, CY, CX, CY)
+
+_, _, two_digits_width, two_digit_height = vector.measure_text("88")
+
+x_scale = (CX - PADDING - SHADOW_OFFSET) / two_digits_width
+y_scale = (CY - PADDING - SHADOW_OFFSET) / two_digit_height
+
+def draw_hour(hour):
+    display.set_pen(BLACK_PEN)
+    vector.draw(hour_box)
+
+    hour_text = f"{(hour % 12) or 12}"
+    _, _, hour_text_width, _ = vector.measure_text(hour_text)
+
+    transform = Transform()
+    transform.scale(x_scale, y_scale)
+    vector.set_transform(transform)
+    x = int(WIDTH / x_scale - hour_text_width) - SHADOW_OFFSET
+    y = int(CY / y_scale)
+    
+    display.set_pen(get_shadow_pen())
+    vector.text(hour_text, x, y)
+
+    display.set_pen(get_pen())
+    vector.text(hour_text, x - SHADOW_OFFSET, y - SHADOW_OFFSET)
+
+    transform.reset()
+    vector.set_transform(transform)
+
+def draw_minute(minute):
+    display.set_pen(BLACK_PEN)
+    vector.draw(minute_box)
+    
+    minute_text = "{:02d}".format(minute)
+    _, _, minute_text_width, _ = vector.measure_text(minute_text)
+    
+    transform = Transform()
+    transform.scale(x_scale, y_scale)
+    vector.set_transform(transform)
+    x = int(WIDTH / x_scale - minute_text_width) - SHADOW_OFFSET
+    y = int(HEIGHT / y_scale)
+        
+    display.set_pen(get_shadow_pen())
+    vector.text(minute_text, x, y)
+        
+    display.set_pen(get_pen())
+    vector.text(minute_text, x - SHADOW_OFFSET, y - SHADOW_OFFSET)
+    
+    transform.reset()
+    vector.set_transform(transform)
+    
+def draw_colon(second):
+    _, _, colon_text_width, colon_text_height = vector.measure_text(COLON_TEXT)
+    colon_x = int(CY - colon_text_width - COLON_PADDING)
+    colon_baseline = int((3 * CY + colon_text_height) / 2)
+    
+    display.set_pen(get_shadow_pen() if second % 2 == 1 else get_pen())
+    vector.text(COLON_TEXT, colon_x, colon_baseline)
+    
+def draw_aux(month, day, weekday):
+    display.set_pen(BLACK_PEN);
+    display.clear()
+    
+    set_aux_font()
+    display.set_pen(get_pen())
+    
+    text = f"{WEEKDAYS[weekday]}\n{MONTHS[month]}\n{day}"
+    vector.text(text, 0, 50)
+
+def adjust_ambient():
+    global led_color
+    target_value = 0.5 if second % 4 < 2 else 0.0
+    led_color = (
+        COLORS[color_index][0],
+        COLORS[color_index][1],
+        led_color[2] + (target_value - led_color[2]) * STEP / 2,
+        )
+    for led in range(0, 7):
+        presto.set_led_hsv(led, *led_color)
+        
+
+def get_local_time():
+    # get the current UTC time
+    utc_now = time.time()
+    # unpack local time adjusting for DST
+    return time.localtime(utc_now + time_zone_offset)
+
+
+# action loop
+while True:
+    # unpack local time 
+    _, month, day, hour, minute, second, weekday, _ = get_local_time()
+
+
+    # set action flags
+    if first_render:
+        first_render = False
+        day_change = True
+        dimmed = (hour <= DIM_HOUR_OFF or DIM_HOUR_ON <= hour)
+    elif hour != current_time[0]:
+        hour_change = True
+        if hour == 0:
+            day_change = True
+        elif hour == DIM_HOUR_OFF:
+            dimmed = False
+            day_change = True
+        elif hour == DIM_HOUR_ON:
+            dimmed = True
+            day_change = True
+    elif minute != current_time[1]:
+        minute_change = True
+    elif second != current_time[2]:
+        second_tick = True
+    current_time = (hour, minute, second)
+
+    # check for a tap input
+    touch.poll()
+    if not touch_down and bg.is_pressed():
+        touch_down = True
+    elif touch_down and not bg.is_pressed():
+        touch_down = False
+        color_index = (color_index + 1) % COLOR_COUNT
+        day_change = True
+
+    # perform actions
+    if day_change:
+        draw_aux(month, day, weekday)
+        set_time_font()
+        draw_hour(hour)
+        draw_minute(minute)
+        draw_colon(second)
+        presto.update()
+    elif hour_change:
+        set_time_font()
+        draw_hour(hour)
+        draw_minute(minute)
+        draw_colon(second)
+        presto.update()
+    elif minute_change:
+        set_time_font()
+        draw_minute(minute)
+        draw_colon(second)
+        presto.update()
+    elif second_tick:
+        set_time_font()
+        draw_colon(second)
+        presto.update()
+    
+    # adjust the LED brightness
+    adjust_ambient()
+        
+    # reset action flags and sleep
+    day_change = False
+    hour_change = False
+    minute_change = False
+    second_tick = False
+    time.sleep(STEP)
