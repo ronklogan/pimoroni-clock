@@ -5,11 +5,9 @@
 import time
 import network
 import ntptime
+import timezone
+import tz_picker
 import wifi_setup
-try:
-    import secrets
-except ImportError:
-    secrets = None  # Wi-Fi can be set up on screen; time zone defaults below
 from presto import Presto
 from touch import Button
 from picovector import ANTIALIAS_BEST, PicoVector, Polygon, Transform
@@ -60,13 +58,10 @@ display.set_font("bitmap8")
 vector.set_antialiasing(ANTIALIAS_BEST)
 set_time_font()
 
-# Set TIMEZONE_OFFSET in secrets.py to your *standard* (winter) offset in hours from UTC.
-# With USE_US_DST = True the clock adds an hour automatically from the 2nd Sunday
-# in March to the 1st Sunday in November (US rules).
-TIMEZONE_OFFSET = getattr(secrets, 'TIMEZONE_OFFSET', 0)
-USE_US_DST = getattr(secrets, 'USE_US_DST', True)
-STD_OFFSET_SECONDS = TIMEZONE_OFFSET * 3600
-DST_OFFSET_SECONDS = (TIMEZONE_OFFSET + 1) * 3600
+# Time zone and DST rules: picked on screen (swipe up) and saved in
+# settings.json. Until one is picked, TIMEZONE_OFFSET / USE_US_DST from
+# secrets.py are used. See timezone.py.
+tz = timezone.load()
 
 # Re-sync with NTP periodically to correct RTC drift
 RESYNC_SECONDS = 6 * 3600   # every 6 hours after a good sync
@@ -87,6 +82,7 @@ start_x = start_y = 0
 #  - swipe left from the right edge: next color
 #  - swipe right from the left edge: previous color
 #  - swipe down from the top edge: Wi-Fi setup
+#  - swipe up from the bottom edge: time zone
 EDGE_ZONE = 80          # a swipe must start within this many px of its edge
 SWIPE_DISTANCE = 120    # and travel at least this far, mostly in one direction
 
@@ -132,7 +128,7 @@ def failure(message):
 
 # Set the correct time using the NTP service
 def set_time(loopOnFail):
-    global next_sync
+    global next_sync, tz
     try:
         # reconnect if the Wi-Fi dropped since the last sync
         if not network.WLAN(network.STA_IF).isconnected():
@@ -140,6 +136,9 @@ def set_time(loopOnFail):
         # set RTC to UTC via the ntp service
         ntptime.settime()
         next_sync = time.time() + RESYNC_SECONDS
+        # about once a week, fetch the latest time zone rules from the website
+        if timezone.maybe_refresh():
+            tz = timezone.load()
         return True
     except Exception as e:
         next_sync = time.time() + RETRY_SECONDS
@@ -289,24 +288,10 @@ def adjust_ambient():
         presto.set_led_hsv(led, *led_color)
         
 
-def nth_sunday(year, month, n):
-    # day of month of the nth Sunday (weekday: MON=0 ... SUN=6)
-    first_weekday = time.localtime(time.mktime((year, month, 1, 0, 0, 0, 0, 0)))[6]
-    return 1 + (6 - first_weekday) % 7 + 7 * (n - 1)
-
-def is_dst(utc_now):
-    # US DST: 2nd Sunday of March 2:00 standard time to 1st Sunday of November 2:00 daylight time
-    year = time.localtime(utc_now)[0]
-    start = time.mktime((year, 3, nth_sunday(year, 3, 2), 2, 0, 0, 0, 0)) - STD_OFFSET_SECONDS
-    end = time.mktime((year, 11, nth_sunday(year, 11, 1), 2, 0, 0, 0, 0)) - DST_OFFSET_SECONDS
-    return start <= utc_now < end
-
 def get_local_time():
-    # get the current UTC time (the RTC holds UTC after an NTP sync)
+    # the RTC holds UTC after an NTP sync; add the time zone's current offset
     utc_now = time.time()
-    offset = DST_OFFSET_SECONDS if USE_US_DST and is_dst(utc_now) else STD_OFFSET_SECONDS
-    # unpack local time adjusting for DST
-    return time.localtime(utc_now + offset)
+    return time.localtime(utc_now + tz.utc_offset(utc_now))
 
 def is_dim_hour(hour):
     return hour < DIM_HOUR_OFF or DIM_HOUR_ON <= hour
@@ -359,6 +344,8 @@ while True:
                             and abs(dy) < dx // 2)
             swiped_down = (start_y < EDGE_ZONE and dy >= SWIPE_DISTANCE
                            and abs(dx) < dy // 2)
+            swiped_up = (start_y > HEIGHT - EDGE_ZONE and -dy >= SWIPE_DISTANCE
+                         and abs(dx) < -dy // 2)
 
             if swiped_left or swiped_right:
                 gesture_done = True
@@ -372,6 +359,13 @@ while True:
                     set_time(False)
                 touch_down = False
                 first_render = True  # redraw the whole clock on the next pass
+                continue
+            elif swiped_up:
+                gesture_done = True
+                if tz_picker.run(presto):
+                    tz = timezone.load()
+                touch_down = False
+                first_render = True
                 continue
     else:
         touch_down = False

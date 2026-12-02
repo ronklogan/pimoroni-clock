@@ -13,9 +13,10 @@ import time
 import json
 import network
 
+from ui import Screen, hit
+
 CONFIG_FILE = "wifi.json"
 CONNECT_TIMEOUT = 20        # seconds to wait for a connection
-IDLE_TIMEOUT_MS = 120_000   # leave setup after 2 minutes with no taps
 MAX_PASSWORD = 63           # longest WPA2 passphrase
 
 last_error = ""
@@ -116,14 +117,6 @@ LETTERS = ("1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm")
 SYMBOLS = ("!@#$%^&*()", "-_=+[]{}\\|", ";:'\",.<>/", "?`~")
 
 
-def _hit(buttons, tap):
-    x, y = tap
-    for bx, by, bw, bh, action in buttons:
-        if bx <= x < bx + bw and by <= y < by + bh:
-            return action
-    return None
-
-
 def _bars(rssi):
     if rssi >= -55:
         return 4
@@ -134,90 +127,10 @@ def _bars(rssi):
     return 1
 
 
-class _UI:
-    def __init__(self, presto):
-        self.presto = presto
-        self.display = presto.display
-        self.touch = presto.touch
-        d = self.display
-        self.w, self.h = d.get_bounds()
-        self.BG = d.create_pen(0, 0, 0)
-        self.FG = d.create_pen(255, 255, 255)
-        self.DIM = d.create_pen(110, 110, 110)
-        self.ROW = d.create_pen(25, 25, 30)
-        self.KEY = d.create_pen(50, 50, 60)
-        self.KEY_ALT = d.create_pen(80, 80, 100)
-        self.ACCENT = d.create_pen(255, 170, 0)  # amber, like the clock
-        self.ACCENT_TEXT = d.create_pen(0, 0, 0)
-        d.set_font("bitmap8")
-
-    # --- drawing helpers ---------------------------------------------------
-
-    def clear(self):
-        self.display.set_pen(self.BG)
-        self.display.clear()
-
-    def text(self, s, x, y, scale=3, pen=None):
-        self.display.set_pen(self.FG if pen is None else pen)
-        self.display.text(s, x, y, -1, scale)
-
-    def center_text(self, s, cx, cy, scale=3, pen=None):
-        width = self.display.measure_text(s, scale)
-        self.text(s, int(cx - width // 2), int(cy - 4 * scale), scale, pen)
-
-    def fit(self, s, width, scale):
-        # trim s to fit in width pixels (bitmap8 is 6px per char at scale 1)
-        max_chars = width // (6 * scale)
-        return s if len(s) <= max_chars else s[:max_chars - 2] + ".."
-
-    def button(self, label, x, y, w, h, pen, scale=3, text_pen=None):
-        self.display.set_pen(pen)
-        self.display.rectangle(x + 2, y + 2, w - 4, h - 4)
-        self.center_text(label, x + w // 2, y + h // 2, scale, text_pen)
-
-    def status(self, line1, line2=""):
-        self.clear()
-        self.center_text(line1, self.w // 2, self.h // 2 - 25, 3)
-        if line2:
-            self.center_text(self.fit(line2, self.w - 20, 3), self.w // 2, self.h // 2 + 15, 3, self.ACCENT)
-        self.presto.update()
-
-    # --- touch helpers -----------------------------------------------------
-
-    def wait_release(self):
-        while True:
-            self.touch.poll()
-            if not self.touch.state:
-                return
-            time.sleep_ms(20)
-
-    def wait_tap(self):
-        # (x, y) where the finger went down, or None after the idle timeout
-        start = time.ticks_ms()
-        while True:
-            self.touch.poll()
-            if self.touch.state:
-                x, y = self.touch.x, self.touch.y
-                self.wait_release()
-                return x, y
-            if time.ticks_diff(time.ticks_ms(), start) > IDLE_TIMEOUT_MS:
-                return None
-            time.sleep_ms(20)
+class _UI(Screen):
+    # Wi-Fi screens; drawing and touch helpers come from ui.Screen
 
     # --- screens -----------------------------------------------------------
-
-    def ask(self, line1, line2, yes_label, no_label):
-        # Two-button question. True for yes, False for no or timeout.
-        self.clear()
-        self.center_text(line1, self.w // 2, 150, 3)
-        self.center_text(self.fit(line2, self.w - 20, 3), self.w // 2, 195, 3, self.ACCENT)
-        half = self.w // 2
-        y = self.h - 100
-        self.button(no_label, 10, y, half - 15, 80, self.KEY)
-        self.button(yes_label, half + 5, y, half - 15, 80, self.ACCENT, 3, self.ACCENT_TEXT)
-        self.presto.update()
-        tap = self.wait_tap()
-        return tap is not None and tap[0] >= half and tap[1] >= y
 
     def pick_network(self, networks, message):
         # Returns (name, secured), "rescan", or None to cancel.
@@ -258,7 +171,7 @@ class _UI:
             tap = self.wait_tap()
             if tap is None:
                 return None
-            action = _hit(buttons, tap)
+            action = hit(buttons, tap)
             if action is None:
                 continue
             kind = action[0]
@@ -339,7 +252,7 @@ class _UI:
             tap = self.wait_tap()
             if tap is None:
                 return None
-            action = _hit([key[1:] for key in keys], tap)  # drop the labels
+            action = hit([key[1:] for key in keys], tap)  # drop the labels
             if action is None:
                 continue
             kind = action[0]

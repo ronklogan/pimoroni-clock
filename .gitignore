@@ -1,6 +1,8 @@
 # Local secrets (Wi-Fi credentials) - copy secrets.example.py to secrets.py
 # Wi-Fi saved from the on-screen setup (lives on the Presto)
 wifi.json
+# Time zone chosen on screen (lives on the Presto)
+settings.json
 secrets.py
 
 # macOS
