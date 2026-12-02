@@ -12,7 +12,7 @@ from picovector import ANTIALIAS_BEST, PicoVector, Polygon, Transform
 
 STEP = 0.05
 PADDING = 10
-COLON_PADDING = 20
+COLON_PADDING = 25
 
 DIMMED_VALUE = 0.4
 DIM_HOUR_ON = 21
@@ -153,45 +153,83 @@ clear_screen()
 # Make background as a button (so you can tap anywhere), used to switch colors
 bg = Button(0, 0, WIDTH, HEIGHT)
 
-hour_box = Polygon()
-hour_box.rectangle(CX, 0, CX, CY)
-
-minute_box = Polygon()
-minute_box.rectangle(CX, CY, CX, CY)
-
 _, _, two_digits_width, two_digit_height = vector.measure_text("88")
 
-x_scale = (CX - PADDING - SHADOW_OFFSET) / two_digits_width
+# Each quadrant holds two fixed-width digit slots (tens, ones), each half the
+# width of "88", with DIGIT_GAP_PIXELS between them. Every digit is centered in
+# its own slot, so the hour and minute digits line up vertically whatever their
+# individual widths. The gap is made by narrowing the digits slightly, so the
+# pair still fits its quadrant.
+DIGIT_GAP_PIXELS = 16  # extra on-screen space between the tens and ones slots
+TENS_NUDGE_PIXELS = 2  # extra on-screen shift left for the tens digits
+
+# Optical correction per digit, in signed screen pixels from the slot's center
+# line (positive = right). Index is the digit: DIGIT_NUDGE_PIXELS[3] moves "3".
+DIGIT_NUDGE_PIXELS = (
+    0,  # 0
+    -17,  # 1
+    0,  # 2
+    2,  # 3
+    -8,  # 4
+    5,  # 5
+    0,  # 6
+    0,  # 7
+    3,  # 8
+    0,  # 9
+)
+
+x_scale = (CX - PADDING - SHADOW_OFFSET - DIGIT_GAP_PIXELS) / two_digits_width
 y_scale = (CY - PADDING - SHADOW_OFFSET) / two_digit_height
 
-# Each quadrant holds two fixed-width digit slots (tens, ones), each half the
-# width of "88". Every digit is centered in its own slot, so the hour and minute
-# digits line up vertically whatever their individual widths.
 SLOT_WIDTH = two_digits_width / 2
-TENS_NUDGE_PIXELS = 7 # extra on-screen shift left for the tens digits
+GAP_WIDTH = DIGIT_GAP_PIXELS / x_scale          # in font units
+DIGITS_RIGHT = WIDTH / x_scale - SHADOW_OFFSET  # right edge of the ones slot
+
+def digit_x(ch, slot):
+    # Font-unit x where draw_digits draws ch's shadow in slot 0 (tens) or
+    # 1 (ones), plus the glyph's left bearing. Call with no transform set.
+    glyph_x, _, glyph_width, _ = vector.measure_text(ch)
+    slot_left = DIGITS_RIGHT - SLOT_WIDTH
+    if slot == 0:
+        slot_left -= SLOT_WIDTH + GAP_WIDTH
+    x = slot_left + (SLOT_WIDTH - glyph_width) / 2 - glyph_x
+    nudge = DIGIT_NUDGE_PIXELS[ord(ch) - ord("0")]
+    if slot == 0:
+        nudge -= TENS_NUDGE_PIXELS
+    return int(x + nudge / x_scale), glyph_x  # nudge converted to font units
+
+def box_left(tens_digits):
+    # Leftmost screen pixel any possible digit reaches in this quadrant. The
+    # main glyph is drawn SHADOW_OFFSET left of its shadow.
+    left = WIDTH
+    for slot, chars in ((0, tens_digits), (1, "0123456789")):
+        for ch in chars:
+            x, glyph_x = digit_x(ch, slot)
+            left = min(left, (x - SHADOW_OFFSET + glyph_x) * x_scale)
+    return int(left) - 1
+
+# Blanking boxes cover every pixel the digits can reach, offsets included.
+# The hour's tens digit is only ever "1"; the minutes' tens digit is 0-5.
+HOUR_BOX_LEFT = box_left("1")
+MINUTE_BOX_LEFT = box_left("012345")
+
+hour_box = Polygon()
+hour_box.rectangle(HOUR_BOX_LEFT, 0, WIDTH - HOUR_BOX_LEFT, CY)
+
+minute_box = Polygon()
+minute_box.rectangle(MINUTE_BOX_LEFT, CY, WIDTH - MINUTE_BOX_LEFT, CY)
 
 def draw_digits(digits, baseline):
     # digits is a two-character string; a space leaves that slot empty.
-    # Measure before applying the transform, as the original code did.
-    glyphs = []
-    for i, ch in enumerate(digits):
-        if ch != " ":
-            glyph_x, _, glyph_width, _ = vector.measure_text(ch)
-            glyphs.append((i, ch, glyph_x, glyph_width))
+    # Positions are measured before the transform is applied.
+    placed = [(ch, digit_x(ch, i)[0]) for i, ch in enumerate(digits) if ch != " "]
 
     transform = Transform()
     transform.scale(x_scale, y_scale)
     vector.set_transform(transform)
-    right = WIDTH / x_scale - SHADOW_OFFSET
     y = int(baseline / y_scale)
 
-    for i, ch, glyph_x, glyph_width in glyphs:
-        slot_left = right - (2 - i) * SLOT_WIDTH
-        x = slot_left + (SLOT_WIDTH - glyph_width) / 2 - glyph_x
-        if i == 0:
-            x -= TENS_NUDGE_PIXELS / x_scale  # convert screen pixels to font units
-        x = int(x)
-
+    for ch, x in placed:
         display.set_pen(get_shadow_pen())
         vector.text(ch, x, y)
 
