@@ -164,49 +164,52 @@ _, _, two_digits_width, two_digit_height = vector.measure_text("88")
 x_scale = (CX - PADDING - SHADOW_OFFSET) / two_digits_width
 y_scale = (CY - PADDING - SHADOW_OFFSET) / two_digit_height
 
-def draw_hour(hour):
-    display.set_pen(BLACK_PEN)
-    vector.draw(hour_box)
+# Each quadrant holds two fixed-width digit slots (tens, ones), each half the
+# width of "88". Every digit is centered in its own slot, so the hour and minute
+# digits line up vertically whatever their individual widths.
+SLOT_WIDTH = two_digits_width / 2
+TENS_NUDGE_PIXELS = 7 # extra on-screen shift left for the tens digits
 
-    hour_text = f"{(hour % 12) or 12}"
-    _, _, hour_text_width, _ = vector.measure_text(hour_text)
+def draw_digits(digits, baseline):
+    # digits is a two-character string; a space leaves that slot empty.
+    # Measure before applying the transform, as the original code did.
+    glyphs = []
+    for i, ch in enumerate(digits):
+        if ch != " ":
+            glyph_x, _, glyph_width, _ = vector.measure_text(ch)
+            glyphs.append((i, ch, glyph_x, glyph_width))
 
     transform = Transform()
     transform.scale(x_scale, y_scale)
     vector.set_transform(transform)
-    x = int(WIDTH / x_scale - hour_text_width) - SHADOW_OFFSET
-    y = int(CY / y_scale)
-    
-    display.set_pen(get_shadow_pen())
-    vector.text(hour_text, x, y)
+    right = WIDTH / x_scale - SHADOW_OFFSET
+    y = int(baseline / y_scale)
 
-    display.set_pen(get_pen())
-    vector.text(hour_text, x - SHADOW_OFFSET, y - SHADOW_OFFSET)
+    for i, ch, glyph_x, glyph_width in glyphs:
+        slot_left = right - (2 - i) * SLOT_WIDTH
+        x = slot_left + (SLOT_WIDTH - glyph_width) / 2 - glyph_x
+        if i == 0:
+            x -= TENS_NUDGE_PIXELS / x_scale  # convert screen pixels to font units
+        x = int(x)
+
+        display.set_pen(get_shadow_pen())
+        vector.text(ch, x, y)
+
+        display.set_pen(get_pen())
+        vector.text(ch, x - SHADOW_OFFSET, y - SHADOW_OFFSET)
 
     transform.reset()
     vector.set_transform(transform)
+
+def draw_hour(hour):
+    display.set_pen(BLACK_PEN)
+    vector.draw(hour_box)
+    draw_digits("{:>2}".format((hour % 12) or 12), CY)
 
 def draw_minute(minute):
     display.set_pen(BLACK_PEN)
     vector.draw(minute_box)
-    
-    minute_text = "{:02d}".format(minute)
-    _, _, minute_text_width, _ = vector.measure_text(minute_text)
-    
-    transform = Transform()
-    transform.scale(x_scale, y_scale)
-    vector.set_transform(transform)
-    x = int(WIDTH / x_scale - minute_text_width) - SHADOW_OFFSET
-    y = int(HEIGHT / y_scale)
-        
-    display.set_pen(get_shadow_pen())
-    vector.text(minute_text, x, y)
-        
-    display.set_pen(get_pen())
-    vector.text(minute_text, x - SHADOW_OFFSET, y - SHADOW_OFFSET)
-    
-    transform.reset()
-    vector.set_transform(transform)
+    draw_digits("{:02d}".format(minute), HEIGHT)
     
 def draw_colon(second):
     _, _, colon_text_width, colon_text_height = vector.measure_text(COLON_TEXT)
