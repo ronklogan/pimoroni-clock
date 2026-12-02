@@ -3,6 +3,7 @@
 # DESC Bedroom clock
 
 import time
+import network
 import secrets
 import ntptime
 from presto import Presto
@@ -55,10 +56,18 @@ display.set_font("bitmap8")
 vector.set_antialiasing(ANTIALIAS_BEST)
 set_time_font()
 
-# Set TIMEZONE_OFFSET in secrets.py (as integer of hours from UTC)
+# Set TIMEZONE_OFFSET in secrets.py to your *standard* (winter) offset in hours from UTC.
+# With USE_US_DST = True the clock adds an hour automatically from the 2nd Sunday
+# in March to the 1st Sunday in November (US rules).
 TIMEZONE_OFFSET = getattr(secrets, 'TIMEZONE_OFFSET', 0)
-time_zone_offset = TIMEZONE_OFFSET * 3600 # convert to seconds
-#time.tz("PST8PDT,M3.2.0,M11.1.0")
+USE_US_DST = getattr(secrets, 'USE_US_DST', True)
+STD_OFFSET_SECONDS = TIMEZONE_OFFSET * 3600
+DST_OFFSET_SECONDS = (TIMEZONE_OFFSET + 1) * 3600
+
+# Re-sync with NTP periodically to correct RTC drift
+RESYNC_SECONDS = 6 * 3600   # every 6 hours after a good sync
+RETRY_SECONDS = 10 * 60     # retry sooner if a sync fails
+next_sync = 0
 
 # current time and action flags
 first_render = True
@@ -81,6 +90,7 @@ WHITE_PEN = display.create_pen_hsv(*WHITE_COLOR)
 
 # states
 current_time = (0, 0, 0)
+current_day = 0
 color_index = 0
 led_color = (COLORS[0][0], COLORS[0][1], 0.0)
 dimmed = False
@@ -109,12 +119,20 @@ def failure(message):
 
 # Set the correct time using the NTP service
 def set_time(loopOnFail):
+    global next_sync
     try:
+        # reconnect if the Wi-Fi dropped since the last sync
+        if not network.WLAN(network.STA_IF).isconnected():
+            presto.connect()
         # set RTC to UTC via the ntp service
         ntptime.settime()
-    except OSError as e:
+        next_sync = time.time() + RESYNC_SECONDS
+        return True
+    except Exception as e:
+        next_sync = time.time() + RETRY_SECONDS
         if loopOnFail:
             failure(f"Unable to get time.\n\nCheck your network try again.\n\n{e}")
+        return False
 
 # Clear the screen and set a message before the network call is made
 show_message("Connecting...")
@@ -220,39 +238,56 @@ def adjust_ambient():
         presto.set_led_hsv(led, *led_color)
         
 
+def nth_sunday(year, month, n):
+    # day of month of the nth Sunday (weekday: MON=0 ... SUN=6)
+    first_weekday = time.localtime(time.mktime((year, month, 1, 0, 0, 0, 0, 0)))[6]
+    return 1 + (6 - first_weekday) % 7 + 7 * (n - 1)
+
+def is_dst(utc_now):
+    # US DST: 2nd Sunday of March 2:00 standard time to 1st Sunday of November 2:00 daylight time
+    year = time.localtime(utc_now)[0]
+    start = time.mktime((year, 3, nth_sunday(year, 3, 2), 2, 0, 0, 0, 0)) - STD_OFFSET_SECONDS
+    end = time.mktime((year, 11, nth_sunday(year, 11, 1), 2, 0, 0, 0, 0)) - DST_OFFSET_SECONDS
+    return start <= utc_now < end
+
 def get_local_time():
-    # get the current UTC time
+    # get the current UTC time (the RTC holds UTC after an NTP sync)
     utc_now = time.time()
+    offset = DST_OFFSET_SECONDS if USE_US_DST and is_dst(utc_now) else STD_OFFSET_SECONDS
     # unpack local time adjusting for DST
-    return time.localtime(utc_now + time_zone_offset)
+    return time.localtime(utc_now + offset)
+
+def is_dim_hour(hour):
+    return hour < DIM_HOUR_OFF or DIM_HOUR_ON <= hour
 
 
 # action loop
 while True:
-    # unpack local time 
+    # periodically re-sync the RTC with NTP to correct drift
+    if time.time() >= next_sync:
+        set_time(False)
+
+    # unpack local time
     _, month, day, hour, minute, second, weekday, _ = get_local_time()
 
 
-    # set action flags
-    if first_render:
+    # set action flags (compare against the last render, so DST changes and
+    # NTP corrections that jump the clock are picked up too)
+    if first_render or day != current_day:
         first_render = False
         day_change = True
-        dimmed = (hour <= DIM_HOUR_OFF or DIM_HOUR_ON <= hour)
+        dimmed = is_dim_hour(hour)
     elif hour != current_time[0]:
         hour_change = True
-        if hour == 0:
-            day_change = True
-        elif hour == DIM_HOUR_OFF:
-            dimmed = False
-            day_change = True
-        elif hour == DIM_HOUR_ON:
-            dimmed = True
+        if is_dim_hour(hour) != dimmed:
+            dimmed = is_dim_hour(hour)
             day_change = True
     elif minute != current_time[1]:
         minute_change = True
     elif second != current_time[2]:
         second_tick = True
     current_time = (hour, minute, second)
+    current_day = day
 
     # check for a tap input
     touch.poll()
