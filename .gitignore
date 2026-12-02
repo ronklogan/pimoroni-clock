@@ -1,4 +1,6 @@
 # Local secrets (Wi-Fi credentials) - copy secrets.example.py to secrets.py
+# Wi-Fi saved from the on-screen setup (lives on the Presto)
+wifi.json
 secrets.py
 
 # macOS

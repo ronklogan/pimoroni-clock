@@ -4,8 +4,12 @@
 
 import time
 import network
-import secrets
 import ntptime
+import wifi_setup
+try:
+    import secrets
+except ImportError:
+    secrets = None  # Wi-Fi can be set up on screen; time zone defaults below
 from presto import Presto
 from touch import Button
 from picovector import ANTIALIAS_BEST, PicoVector, Polygon, Transform
@@ -76,6 +80,15 @@ hour_change = False
 minute_change = False
 second_tick = False
 touch_down = False
+gesture_done = False
+start_x = start_y = 0
+
+# Touch gestures:
+#  - swipe left from the right edge: next color
+#  - swipe right from the left edge: previous color
+#  - swipe down from the top edge: Wi-Fi setup
+EDGE_ZONE = 80          # a swipe must start within this many px of its edge
+SWIPE_DISTANCE = 120    # and travel at least this far, mostly in one direction
 
 # Constants
 WIDTH, HEIGHT = display.get_bounds()
@@ -123,7 +136,7 @@ def set_time(loopOnFail):
     try:
         # reconnect if the Wi-Fi dropped since the last sync
         if not network.WLAN(network.STA_IF).isconnected():
-            presto.connect()
+            wifi_setup.connect()
         # set RTC to UTC via the ntp service
         ntptime.settime()
         next_sync = time.time() + RESYNC_SECONDS
@@ -137,13 +150,10 @@ def set_time(loopOnFail):
 # Clear the screen and set a message before the network call is made
 show_message("Connecting...")
 
-try:
-    wifi = presto.connect()
-    time.sleep(5)
-except ValueError as e:
-    failure(e)
-except ImportError as e:
-    failure(e)
+if not wifi_setup.connect():
+    # no saved network, or it's out of range / the password changed:
+    # let the user pick a network on screen
+    wifi_setup.run(presto, "Not connected: " + wifi_setup.last_error)
 
 show_message("Getting time...")
 set_time(False)
@@ -330,14 +340,41 @@ while True:
     current_time = (hour, minute, second)
     current_day = day
 
-    # check for a tap input
+    # check for touch gestures (see EDGE_ZONE above); each touch fires at
+    # most one gesture, as soon as it's recognized
     touch.poll()
-    if not touch_down and bg.is_pressed():
-        touch_down = True
-    elif touch_down and not bg.is_pressed():
+    if bg.is_pressed():
+        if not touch_down:
+            touch_down = True
+            gesture_done = False
+            start_x, start_y = touch.x, touch.y
+        elif not gesture_done:
+            dx = touch.x - start_x
+            dy = touch.y - start_y
+
+            # mostly-straight swipes that start at an edge
+            swiped_left = (start_x > WIDTH - EDGE_ZONE and -dx >= SWIPE_DISTANCE
+                           and abs(dy) < -dx // 2)
+            swiped_right = (start_x < EDGE_ZONE and dx >= SWIPE_DISTANCE
+                            and abs(dy) < dx // 2)
+            swiped_down = (start_y < EDGE_ZONE and dy >= SWIPE_DISTANCE
+                           and abs(dx) < dy // 2)
+
+            if swiped_left or swiped_right:
+                gesture_done = True
+                step = 1 if swiped_left else -1
+                color_index = (color_index + step) % COLOR_COUNT
+                day_change = True
+            elif swiped_down:
+                gesture_done = True
+                if wifi_setup.run(presto):
+                    show_message("Getting time...")
+                    set_time(False)
+                touch_down = False
+                first_render = True  # redraw the whole clock on the next pass
+                continue
+    else:
         touch_down = False
-        color_index = (color_index + 1) % COLOR_COUNT
-        day_change = True
 
     # perform actions
     if day_change:
