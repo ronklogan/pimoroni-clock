@@ -11,12 +11,17 @@
 #
 #   import moon
 #   picture = moon.Moon(display)
-#   if picture.due(utc) and online: picture.fetch(utc)   # blocks ~1-2 s
+#   if picture.due(utc) and online:
+#       await picture.download(utc)       # asyncio: other tasks keep running
+#   if picture.ready():
+#       picture.load()                    # decode + shrink; then redraw all
 #   if picture.visible(utc): picture.draw(x, center_y, dimmed)
 
 import time
 import micropython
 from pngdec import PNG
+
+import net
 
 URL = "https://moon.ronklogan.com/{:04d}/{:02d}/{:02d}T{:02d}.png"
 SLOT_SECONDS = 6 * 3600     # one picture per 6 hours
@@ -87,6 +92,7 @@ class Moon:
         _, height = display.get_bounds()
         self.line = len(self.frame) // height  # bytes per screen line
         self.slot = None        # slot of the picture we have
+        self.pending = None     # (slot, PNG bytes) downloaded, not yet loaded
         self.retry_at = 0
         self.size = None        # (width, height) after shrinking
         self.bright = None
@@ -94,31 +100,36 @@ class Moon:
 
     def due(self, utc):
         # True when a newer picture should be downloaded
-        return slot_of(utc) != self.slot and utc >= self.retry_at
+        return (slot_of(utc) != self.slot and utc >= self.retry_at
+                and self.pending is None)
 
     def visible(self, utc):
         return self.slot is not None and slot_of(utc) - self.slot <= MAX_AGE_SLOTS
 
-    def fetch(self, utc):
-        # Download and shrink the current picture. Uses the top left of the
-        # framebuffer as scratch, so redraw the whole screen afterwards.
-        # True if a new picture is ready. Never raises.
+    async def download(self, utc):
+        # Download the current picture; load() then decodes it. Lets other
+        # asyncio tasks run meanwhile. True on success. Never raises.
         slot = slot_of(utc)
         year, month, day, hour = time.gmtime(slot * SLOT_SECONDS)[:4]
         url = URL.format(year, month, day, hour)
         try:
-            try:
-                import requests
-            except ImportError:
-                import urequests as requests
-            resp = requests.get(url)
-            try:
-                if resp.status_code != 200:
-                    raise OSError("HTTP " + str(resp.status_code))
-                data = resp.content
-            finally:
-                resp.close()
+            self.pending = (slot, await net.get(url))
+            return True
+        except Exception as e:  # offline, missing picture, ...
+            print("moon picture failed:", url, repr(e))
+            self.retry_at = utc + RETRY_SECONDS
+            return False
 
+    def ready(self):
+        return self.pending is not None
+
+    def load(self):
+        # Decode and shrink the downloaded picture. This uses the top left of
+        # the framebuffer as scratch, so call it between frames and redraw
+        # the whole screen afterwards. Never raises.
+        slot, data = self.pending
+        self.pending = None
+        try:
             png = PNG(self.display)
             png.open_RAM(data)
             width, height = png.get_width(), png.get_height()
@@ -131,14 +142,13 @@ class Moon:
             dimmed = bytearray(ow * oh * 2)
             _shrink(self.frame, bright, self.line, ow, oh, BRIGHT)
             _shrink(self.frame, dimmed, self.line, ow, oh, DIMMED)
-        except Exception as e:  # offline, missing picture, bad PNG, ...
-            print("moon picture failed:", url, e)
-            self.retry_at = utc + RETRY_SECONDS
-            return False
+        except Exception as e:  # a bad PNG
+            print("moon picture failed:", repr(e))
+            self.retry_at = time.time() + RETRY_SECONDS
+            return
         self.size = (ow, oh)
         self.bright, self.dimmed = bright, dimmed
         self.slot = slot
-        return True
 
     def draw(self, x, center_y, dimmed=False):
         # copy the picture into the framebuffer, its left edge at x

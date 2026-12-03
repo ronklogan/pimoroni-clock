@@ -14,6 +14,7 @@
 #   tz = timezone.load()              # current zone from settings.json
 #   offset = tz.utc_offset(utc_now)   # seconds to add to UTC
 #   timezone.maybe_refresh()          # call while online; cheap when not due
+#   await timezone.refresh()          # the same from an asyncio task
 
 import json
 import time
@@ -271,42 +272,33 @@ def load_zones():
     return None
 
 
-def maybe_refresh(force=False):
-    # Download a newer zones.json if a week has passed (or force=True).
-    # Returns True if the current zone's rule changed. Never raises.
-    settings = load_settings()
-    now = time.time()
-    if not force and now - settings.get("zones_checked", 0) < REFRESH_SECONDS:
-        return False
+def zones_url():
     try:
-        try:
-            import requests
-        except ImportError:
-            import urequests as requests
-        url = ZONES_URL
-        try:
-            import secrets
-            url = getattr(secrets, "ZONES_URL", url)
-        except ImportError:
-            pass
-        resp = requests.get(url)
-        try:
-            if resp.status_code != 200:
-                raise OSError("HTTP " + str(resp.status_code))
-            doc = json.loads(resp.text)
-        finally:
-            resp.close()
-        if not isinstance(doc.get("zones"), dict) or not doc["zones"]:
-            raise ValueError("no zones in download")
-    except Exception as e:  # offline, site down, bad JSON, ...
-        print("zones.json refresh failed:", e)
-        return False
+        import secrets
+        return getattr(secrets, "ZONES_URL", ZONES_URL)
+    except ImportError:
+        return ZONES_URL
 
+
+def refresh_due():
+    # True when it's been a week since zones.json was last checked
+    return time.time() - load_settings().get("zones_checked", 0) >= REFRESH_SECONDS
+
+
+def _parse(body):
+    doc = json.loads(body)
+    if not isinstance(doc.get("zones"), dict) or not doc["zones"]:
+        raise ValueError("no zones in download")
+    return doc
+
+
+def _apply(doc):
+    # Save a downloaded zone list. True if the current zone's rule changed.
     current = load_zones()
     if not current or current.get("version") != doc.get("version"):
         _write_json(ZONES_FILE, doc)
     settings = load_settings()
-    settings["zones_checked"] = now
+    settings["zones_checked"] = time.time()
     changed = False
     zone = settings.get("zone")
     new_rule = doc["zones"].get(zone) if zone else None
@@ -315,3 +307,40 @@ def maybe_refresh(force=False):
         changed = True
     save_settings(settings)
     return changed
+
+
+def maybe_refresh(force=False):
+    # Download a newer zones.json if a week has passed (or force=True), and
+    # wait for it. Returns True if the current zone's rule changed. Never
+    # raises. From an asyncio task, use refresh() instead.
+    if not force and not refresh_due():
+        return False
+    try:
+        try:
+            import requests
+        except ImportError:
+            import urequests as requests
+        resp = requests.get(zones_url())
+        try:
+            if resp.status_code != 200:
+                raise OSError("HTTP " + str(resp.status_code))
+            doc = _parse(resp.text)
+        finally:
+            resp.close()
+    except Exception as e:  # offline, site down, bad JSON, ...
+        print("zones.json refresh failed:", e)
+        return False
+    return _apply(doc)
+
+
+async def refresh():
+    # Like maybe_refresh(force=True), but lets other asyncio tasks run while
+    # it downloads. Returns True if the current zone's rule changed, or None
+    # if the download failed. Never raises.
+    import net
+    try:
+        doc = _parse(await net.get(zones_url()))
+    except Exception as e:
+        print("zones.json refresh failed:", e)
+        return None
+    return _apply(doc)

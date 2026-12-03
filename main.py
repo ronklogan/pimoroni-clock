@@ -3,11 +3,13 @@
 # DESC Bedroom clock
 
 import math
+import asyncio
+import sys
 import time
 import machine
 import moon
+import net
 import network
-import ntptime
 import timezone
 import tz_picker
 import ui
@@ -16,7 +18,8 @@ from presto import Presto
 from touch import Button
 from picovector import ANTIALIAS_BEST, PicoVector, Transform
 
-STEP = 0.05
+FRAME_MS = 50      # target time per frame of the clock face
+TOUCH_MS = 20      # how often touches are read
 PADDING = 10
 COLON_PADDING = 25
 
@@ -75,15 +78,8 @@ RETRY_SECONDS = 10 * 60     # retry sooner if a sync fails
 next_sync = 0
 time_known = False          # True once a sync (or the set-time screen) has set the clock
 
-# current time and action flags
+# set to redraw the whole clock face on the next frame
 first_render = True
-day_change = False
-hour_change = False
-minute_change = False
-second_tick = False
-touch_down = False
-gesture_done = False
-start_x = start_y = 0
 
 # Touch gestures:
 #  - swipe left from the right edge: next color
@@ -126,33 +122,28 @@ def show_message(text):
     # centered, in the same font as the Wi-Fi and time zone screens
     messages.message(text)
 
-def failure(message):
-    show_message(message)
-    while True:
-        time.sleep(1)
+def online():
+    return network.WLAN(network.STA_IF).isconnected()
 
-# Set the correct time using the NTP service
-def set_time(loopOnFail):
-    global next_sync, tz, time_known, first_render
+async def sync_time():
+    # Set the RTC (which holds UTC) from an NTP server. True on success.
+    # Never raises. Before the clock's tasks start, run it with
+    # asyncio.run(sync_time()).
+    global next_sync, time_known, first_render
     try:
-        # ntptime hangs for minutes without a network, so don't try. The
-        # main loop reconnects with wifi_setup.check(), which doesn't block.
-        if not network.WLAN(network.STA_IF).isconnected():
+        # without a network the DNS lookup hangs for a long time, so don't
+        # try; sync_due() reconnects in the background
+        if not online():
             raise OSError("No Wi-Fi")
-        # set RTC to UTC via the ntp service
-        ntptime.settime()
+        net.set_rtc(await net.ntp_time())
         next_sync = time.time() + RESYNC_SECONDS
         if not time_known:
             time_known = True
-            first_render = True  # replace the "Time not set" screen with the clock
-        # about once a week, fetch the latest time zone rules from the website
-        if timezone.maybe_refresh():
-            tz = timezone.load()
+            first_render = True
         return True
     except Exception as e:
+        print("time sync failed:", repr(e))
         next_sync = time.time() + RETRY_SECONDS
-        if loopOnFail:
-            failure(f"Unable to get time.\n\nCheck your network and try again.\n\n{e}")
         return False
 
 # First-time setup starts with the time zone, which can't be skipped
@@ -169,9 +160,9 @@ if not wifi_setup.connect():
     # (meanwhile it keeps trying the saved network, and closes if that works)
     wifi_setup.run(presto, "Not connected: " + wifi_setup.last_error, watch=True)
 
-if network.WLAN(network.STA_IF).isconnected():
+if online():
     show_message("Getting time...")
-    set_time(False)
+    asyncio.run(sync_time())
 else:
     next_sync = 0  # no Wi-Fi yet: sync as soon as the saved network is back
 
@@ -320,7 +311,7 @@ def set_clip(box=None):
         display.set_clip(*box)
         vector.set_clip(box)
 
-def roll(changes, each_frame):
+async def roll(changes, each_frame):
     # changes: [(old text, new text, baseline, box)] for the hours and/or
     # minutes. Digits that didn't change stay put. each_frame() draws
     # whatever else moves (colon, ring) before each screen update.
@@ -344,6 +335,7 @@ def roll(changes, each_frame):
         presto.update()
         if t >= 1:
             return
+        await asyncio.sleep_ms(0)  # let touches and downloads run between frames
 
 # The colon breathes: it fades smoothly down and back up.
 BREATH_MS = 4000   # one breath
@@ -458,13 +450,13 @@ def draw_aux(month, day, weekday):
     label_vector.text(MONTHS[month], PANEL_X, 208)
     draw_moon()
 
-def adjust_ambient():
+def adjust_ambient(second):
     global led_color
     target_value = 0.5 if second % 4 < 2 else 0.0
     led_color = (
         COLORS[color_index][0],
         COLORS[color_index][1],
-        led_color[2] + (target_value - led_color[2]) * STEP / 2,
+        led_color[2] + (target_value - led_color[2]) * FRAME_MS / 2000,
         )
     for led in range(0, 7):
         presto.set_led_hsv(led, *led_color)
@@ -633,7 +625,7 @@ def set_time_screen():
         if press is None:
             if sync_due():
                 show_message("Getting time...")
-                if set_time(False):
+                if asyncio.run(sync_time()):
                     return
                 redraw()
             continue  # idle, or the sync failed: keep waiting
@@ -719,48 +711,88 @@ def is_dim_hour(hour):
 if not time_known:
     set_time_screen()
 
-# action loop
-while True:
-    # periodically re-sync the RTC with NTP to correct drift
-    if sync_due():
-        set_time(False)
+# The clock runs as asyncio tasks, each a loop that does one job and then
+# waits (await) so the others get a turn:
+#   clock   draws a frame of the clock face about 20 times a second
+#   touch   reads touches and acts on swipes
+#   sync    sets the time from NTP every 6 hours, and keeps the saved
+#           Wi-Fi network connected
+#   zones   downloads the time zone rules about once a week
+#   moon    downloads the moon picture every 6 hours
+# The Wi-Fi and time zone screens run until they close, which pauses all of
+# the tasks: those screens own the display while they're up.
 
-    # every 6 hours, while online, download the moon picture for now
-    if (time_known and moon_picture.due(time.time())
-            and network.WLAN(network.STA_IF).isconnected()):
-        if moon_picture.fetch(time.time()):
-            first_render = True  # fetch() drew on the screen; redraw it all
+async def clock_task():
+    global first_render, current_time, current_day, dimmed, second_started
+    while True:
+        frame_start = time.ticks_ms()
 
-    # unpack local time
-    _, month, day, hour, minute, second, weekday, _ = get_local_time()
+        # a downloaded moon picture is decoded between frames, since that
+        # draws on the screen; then the whole face is redrawn
+        if moon_picture.ready():
+            moon_picture.load()
+            first_render = True
 
+        _, month, day, hour, minute, second, weekday, _ = get_local_time()
 
-    # set action flags (compare against the last render, so DST changes and
-    # NTP corrections that jump the clock are picked up too)
-    if second != current_time[2]:
-        second_started = time.ticks_ms()  # for the ring's smooth motion
-    shown_hour, shown_minute = current_time[0], current_time[1]
-    if first_render or day != current_day:
-        first_render = False
-        day_change = True
-        dimmed = is_dim_hour(hour)
-    elif hour != current_time[0]:
-        hour_change = True
-        if is_dim_hour(hour) != dimmed:
+        # what changed since the last frame (compare against what's shown, so
+        # DST changes and NTP corrections that jump the clock are caught too)
+        if second != current_time[2]:
+            second_started = time.ticks_ms()  # for the ring's smooth motion
+        shown_hour, shown_minute = current_time[0], current_time[1]
+        redraw_all = rolling = False
+        if first_render or day != current_day:
+            first_render = False
+            redraw_all = True
             dimmed = is_dim_hour(hour)
-            day_change = True
-    elif minute != current_time[1]:
-        minute_change = True
-    elif second != current_time[2]:
-        second_tick = True
-    current_time = (hour, minute, second)
-    current_day = day
+        elif hour != shown_hour or minute != shown_minute:
+            rolling = True
+            if is_dim_hour(hour) != dimmed:
+                dimmed = is_dim_hour(hour)
+                redraw_all = True
+        current_time = (hour, minute, second)
+        current_day = day
 
-    # check for touch gestures (see EDGE_ZONE above); each touch fires at
-    # most one gesture, as soon as it's recognized
-    touch.poll()
-    if bg.is_pressed():
-        if not touch_down:
+        def animate():
+            # the parts that move every frame
+            draw_colon()
+            update_ring(minute, second)
+
+        if redraw_all:
+            draw_aux(month, day, weekday)
+            draw_hour(hour)
+            draw_minute(minute)
+            draw_colon()
+            update_ring(minute, second, full=True)
+            presto.update()
+        elif rolling:
+            changes = []
+            if hour_text(hour) != hour_text(shown_hour):
+                changes.append((hour_text(shown_hour), hour_text(hour), HOUR_BASELINE, HOUR_BOX))
+            if minute != shown_minute:
+                changes.append((minute_text(shown_minute), minute_text(minute), MINUTE_BASELINE, MINUTE_BOX))
+            await roll(changes, animate)
+        else:
+            animate()
+            presto.update()
+
+        adjust_ambient(second)
+
+        # wait out the rest of the frame; other tasks run meanwhile
+        spent = time.ticks_diff(time.ticks_ms(), frame_start)
+        await asyncio.sleep_ms(max(1, FRAME_MS - spent))
+
+async def touch_task():
+    # Touch gestures (see EDGE_ZONE above); each touch fires at most one
+    # gesture, as soon as it's recognized
+    global color_index, first_render, tz, next_sync
+    touch_down = gesture_done = False
+    start_x = start_y = 0
+    while True:
+        touch.poll()
+        if not bg.is_pressed():
+            touch_down = False
+        elif not touch_down:
             touch_down = True
             gesture_done = False
             start_x, start_y = touch.x, touch.y
@@ -782,55 +814,63 @@ while True:
                 gesture_done = True
                 step = 1 if swiped_left else -1
                 color_index = (color_index + step) % COLOR_COUNT
-                day_change = True
+                first_render = True
             elif swiped_down:
                 gesture_done = True
-                if wifi_setup.run(presto):
-                    show_message("Getting time...")
-                    set_time(False)
                 touch_down = False
-                first_render = True  # redraw the whole clock on the next pass
-                continue
+                if wifi_setup.run(presto):
+                    next_sync = 0  # the sync task sets the time right away
+                first_render = True
             elif swiped_up:
                 gesture_done = True
+                touch_down = False
                 if tz_picker.run(presto):
                     tz = timezone.load()
-                touch_down = False
                 first_render = True
-                continue
-    else:
-        touch_down = False
+        await asyncio.sleep_ms(TOUCH_MS)
 
-    # perform actions
-    def animate():
-        # the parts that move every frame
-        draw_colon()
-        update_ring(minute, second)
+async def sync_task():
+    while True:
+        if sync_due():  # also keeps retrying the saved network while offline
+            await sync_time()
+        await asyncio.sleep_ms(500)
 
-    if day_change:
-        draw_aux(month, day, weekday)
-        draw_hour(hour)
-        draw_minute(minute)
-        draw_colon()
-        update_ring(minute, second, full=True)
-        presto.update()
-    elif hour_change or minute_change:
-        changes = []
-        if hour_text(hour) != hour_text(shown_hour):
-            changes.append((hour_text(shown_hour), hour_text(hour), HOUR_BASELINE, HOUR_BOX))
-        if minute != shown_minute:
-            changes.append((minute_text(shown_minute), minute_text(minute), MINUTE_BASELINE, MINUTE_BOX))
-        roll(changes, animate)
-    else:
-        animate()
-        presto.update()
-    
-    # adjust the LED brightness
-    adjust_ambient()
-        
-    # reset action flags and sleep
-    day_change = False
-    hour_change = False
-    minute_change = False
-    second_tick = False
-    time.sleep(STEP)
+async def zones_task():
+    global tz, first_render
+    while True:
+        if time_known and online() and timezone.refresh_due():
+            changed = await timezone.refresh()
+            if changed:
+                tz = timezone.load()
+                first_render = True
+            elif changed is None:  # download failed: try again in an hour
+                await asyncio.sleep(3600)
+        await asyncio.sleep(60)
+
+async def moon_task():
+    while True:
+        if time_known and online() and moon_picture.due(time.time()):
+            await moon_picture.download(time.time())  # clock_task loads it
+        await asyncio.sleep(5)
+
+async def keep_running(name, task):
+    # Run a task forever. If it fails, print why and start it again, so one
+    # bug can't silently stop part of the clock.
+    while True:
+        try:
+            await task()
+        except Exception as e:
+            print("task", name, "failed:")
+            sys.print_exception(e)
+            await asyncio.sleep(5)
+
+async def main():
+    await asyncio.gather(
+        keep_running("clock", clock_task),
+        keep_running("touch", touch_task),
+        keep_running("sync", sync_task),
+        keep_running("zones", zones_task),
+        keep_running("moon", moon_task),
+    )
+
+asyncio.run(main())
