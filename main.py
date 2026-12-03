@@ -5,6 +5,7 @@
 import math
 import time
 import machine
+import moon
 import network
 import ntptime
 import timezone
@@ -263,10 +264,12 @@ MINUTE_BOX_LEFT = box_left("012345")
 HOUR_BOX = (HOUR_BOX_LEFT, RING_CLEAR, WIDTH - RING_CLEAR - HOUR_BOX_LEFT, CY - RING_CLEAR)
 MINUTE_BOX = (MINUTE_BOX_LEFT, CY, WIDTH - RING_CLEAR - MINUTE_BOX_LEFT, CY - RING_CLEAR)
 
-_, _, colon_width, colon_height = vector.measure_text(COLON_TEXT)
+colon_ink_x, _, colon_width, colon_height = vector.measure_text(COLON_TEXT)
 COLON_X = int(CY - colon_width - COLON_PADDING)
 COLON_BASELINE = int((CY + MINUTE_BASELINE + colon_height) / 2)
-COLON_BOX = (RING_CLEAR, CY, MINUTE_BOX_LEFT - RING_CLEAR, CY - RING_CLEAR)
+# cleared on every frame, so it stays clear of the moon picture to its left
+COLON_BOX_LEFT = int(COLON_X + colon_ink_x) - 6
+COLON_BOX = (COLON_BOX_LEFT, CY, MINUTE_BOX_LEFT - COLON_BOX_LEFT, CY - RING_CLEAR)
 
 def draw_digits(digits, baseline):
     # digits is a two-character string; a space leaves that slot empty.
@@ -428,6 +431,18 @@ def update_ring(minute, second, full=False):
         draw_ring(ring_pos, pos, get_ring_pen() if filling else BLACK_PEN)
     ring_pos, ring_filling = pos, filling
 
+# Moon picture (bottom left): level with the colon, its left edge lined up
+# with the day number's. Shown while it's fresh; see moon.py.
+moon_picture = moon.Moon(display)
+
+def draw_moon():
+    if not moon_picture.visible(time.time()):
+        return
+    width, height = moon_picture.size
+    center_y = int(COLON_BASELINE - colon_height / 2)
+    if PANEL_X + DAY_INDENT + width <= COLON_BOX_LEFT and center_y + height // 2 <= HEIGHT - RING_CLEAR:
+        moon_picture.draw(PANEL_X + DAY_INDENT, center_y, dimmed)
+
 # Date panel (top left): weekday, a big day number, the month, in the
 # digits' color and sized to read from across the room. Baselines are
 # chosen to center the block in the top half with 16 px gaps.
@@ -441,6 +456,7 @@ def draw_aux(month, day, weekday):
     label_vector.text(WEEKDAYS[weekday], PANEL_X, 71)
     day_vector.text(str(day), PANEL_X + DAY_INDENT, 169)
     label_vector.text(MONTHS[month], PANEL_X, 208)
+    draw_moon()
 
 def adjust_ambient():
     global led_color
@@ -708,6 +724,12 @@ while True:
     # periodically re-sync the RTC with NTP to correct drift
     if sync_due():
         set_time(False)
+
+    # every 6 hours, while online, download the moon picture for now
+    if (time_known and moon_picture.due(time.time())
+            and network.WLAN(network.STA_IF).isconnected()):
+        if moon_picture.fetch(time.time()):
+            first_render = True  # fetch() drew on the screen; redraw it all
 
     # unpack local time
     _, month, day, hour, minute, second, weekday, _ = get_local_time()
