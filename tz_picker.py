@@ -5,7 +5,8 @@
 # saved in settings.json and takes effect immediately.
 #
 #   import tz_picker
-#   tz_picker.run(presto)   # True if the time zone changed
+#   tz_picker.run(presto)                  # True if the time zone changed
+#   tz_picker.run(presto, required=True)   # first-time setup: Cancel is disabled
 
 import time
 
@@ -39,17 +40,26 @@ def _load_zone_list(ui):
     return doc["zones"] if doc else None
 
 
-def run(presto):
+def run(presto, required=False):
+    # required: first-time setup. Cancel is grayed out, an idle timeout
+    # reopens the list, and the clock's (not yet set) time isn't shown.
     ui = Screen(presto)
     ui.wait_release()  # the finger that opened us may still be down
     try:
-        return _flow(ui)
+        while True:
+            result = _flow(ui, required)
+            # first time, keep asking until a zone is picked (an idle timeout
+            # just reopens the list), unless there's no zone list at all
+            if result is not None or not required:
+                return bool(result)
     finally:
         ui.clear()
         presto.update()
 
 
-def _flow(ui):
+def _flow(ui, required=False):
+    # True if a zone was picked, None if the list closed without one, False
+    # if there's no zone list to pick from
     zones = _load_zone_list(ui)
     if not zones:
         ui.status("No time zone list", "Check Wi-Fi")
@@ -59,8 +69,11 @@ def _flow(ui):
     current = timezone.load()
     now = time.time()
     current_offset = current.utc_offset(now)
-    subtitle = "Now: {}  {} {}".format(city_label(current.zone), timezone.format_offset(current_offset),
-                                       current.abbreviation(now))
+    if required:
+        subtitle = "Pick where this clock is"
+    else:
+        subtitle = "Now: {}  {} {}".format(city_label(current.zone), timezone.format_offset(current_offset),
+                                           current.abbreviation(now))
 
     by_region = {}
     for name in zones:
@@ -73,10 +86,10 @@ def _flow(ui):
         items = [(region, str(len(by_region[region])) if len(by_region[region]) > 1 else "", region)
                  for region in regions]
         start = regions.index(current_region) if current_region in regions else 0
-        choice = ui.choose("Time zone", subtitle, items, [("Cancel", "cancel")],
-                           start=start, selected=current_region)
+        choice = ui.choose("Time zone", subtitle, items, [("Cancel", None if required else "cancel")],
+                           start=start, selected=None if required else current_region)
         if choice is None or choice[0] == "bar":
-            return False
+            return None
         region = choice[1]
 
         names = by_region[region]
@@ -95,9 +108,9 @@ def _flow(ui):
             values = [item[2] for item in items]
             start = values.index(current.zone) if current.zone in values else 0
             choice = ui.choose(region, subtitle, items, [("Back", "back")],
-                               start=start, selected=current.zone)
+                               start=start, selected=None if required else current.zone)
             if choice is None:
-                return False
+                return None
             if choice[0] == "bar":
                 continue  # back to regions
             name = choice[1]
@@ -105,7 +118,9 @@ def _flow(ui):
         tz = timezone.set_zone(name, zones[name])
         offset = tz.utc_offset()
         ui.status("Time zone set", city_label(name))
-        ui.center_text("{}  {}".format(_clock_text(offset), tz.abbreviation()), ui.w // 2, ui.h // 2 + 70, 3, ui.DIM)
-        ui.presto.update()
+        if not required:  # first time, the clock's time isn't set yet
+            ui.center_text("{}  {}".format(_clock_text(offset), tz.abbreviation()), ui.w // 2, ui.h // 2 + 70, 3,
+                           ui.DIM)
+            ui.presto.update()
         time.sleep(2)
         return True

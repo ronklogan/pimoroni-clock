@@ -222,57 +222,82 @@ class _UI(Screen):
         symbols = False
         shift = False
         show = True
-        while True:
-            self.clear()
-            self.text("Password for", 10, 8, 2, self.DIM)
-            self.text(self.fit(ssid, self.w - 20, 3), 10, 30, 3, self.ACCENT)
 
+        def draw_box():
             # text box: show the end of the password, with a cursor
             self.display.set_pen(self.ROW)
             self.display.rectangle(8, 80, self.w - 16, 64)
             shown = password if show else "*" * len(password)
-            max_chars = (self.w - 40) // 18 - 1
-            self.text(shown[-max_chars:] + "_", 20, 100, 3)
+            self.text(self.fit_end(shown + "_", self.w - 40, 3), 20, 100, 3)
 
-            keys = self.keyboard_keys(symbols, shift, show)
-            for label, x, y, w, h, action in keys:
-                kind = action[0]
-                if kind == "ok":
-                    pen, text_pen = self.ACCENT, self.ACCENT_TEXT
-                elif kind == "shift" and shift:
-                    pen, text_pen = self.ACCENT, self.ACCENT_TEXT
-                elif kind == "char" and action[1] != " ":
-                    pen, text_pen = self.KEY, None
-                else:
-                    pen, text_pen = self.KEY_ALT, None
-                scale = 3 if len(label) == 1 else 2
-                self.button(label, x, y, w, h, pen, scale, text_pen)
-            self.presto.update()
-
-            tap = self.wait_tap()
-            if tap is None:
-                return None
-            action = hit([key[1:] for key in keys], tap)  # drop the labels
-            if action is None:
-                continue
+        def draw_key(key, pressed=False):
+            label, x, y, w, h, action = key
             kind = action[0]
+            if pressed:  # inverted while the finger is down
+                pen, text_pen = self.FG, self.BG
+            elif kind == "ok" or (kind == "shift" and shift):
+                pen, text_pen = self.ACCENT, self.ACCENT_TEXT
+            elif kind == "char" and action[1] != " ":
+                pen, text_pen = self.KEY, None
+            else:
+                pen, text_pen = self.KEY_ALT, None
+            # clear the 2px gap around the key first, so a pressed key's
+            # edges don't linger when it's redrawn
+            self.display.set_pen(self.BG)
+            self.display.rectangle(x, y, w, h)
+            self.button(label, x, y, w, h, pen, 3 if len(label) == 1 else 2, text_pen)
+
+        redraw_all = True
+        while True:
+            if redraw_all:
+                keys = self.keyboard_keys(symbols, shift, show)
+                self.clear()
+                self.text("Password for", 10, 8, 2, self.DIM)
+                self.text(self.fit(ssid, self.w - 20, 3), 10, 30, 3, self.ACCENT)
+                draw_box()
+                for key in keys:
+                    draw_key(key)
+                self.presto.update()
+                redraw_all = False
+
+            press = self.wait_press()
+            if press is None:
+                return None
+            key = hit([k[1:5] + (k,) for k in keys], press)
+            if key is None:
+                self.wait_release()
+                continue
+            draw_key(key, pressed=True)
+            self.presto.update()
+            self.wait_release()
+
+            kind = key[5][0]
             if kind == "char":
                 if len(password) < MAX_PASSWORD:
-                    password += action[1]
-                shift = False  # one-shot shift, like a phone
+                    password += key[5][1]
+                if shift:
+                    shift = False  # one-shot shift, like a phone
+                    redraw_all = True  # key labels go back to lower case
             elif kind == "del":
                 password = password[:-1]
             elif kind == "shift":
                 shift = not shift
+                redraw_all = True
             elif kind == "symbols":
                 symbols = not symbols
                 shift = False
+                redraw_all = True
             elif kind == "show":
                 show = not show
+                redraw_all = True
             elif kind == "cancel":
                 return None
             elif kind == "ok":
                 return password
+            if not redraw_all:  # a plain key: restore it and update the box
+                draw_key(key)
+                draw_box()
+                self.presto.update()
 
     def flow(self, message):
         while True:

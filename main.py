@@ -3,10 +3,12 @@
 # DESC Bedroom clock
 
 import time
+import machine
 import network
 import ntptime
 import timezone
 import tz_picker
+import ui
 import wifi_setup
 from presto import Presto
 from touch import Button
@@ -54,19 +56,19 @@ def set_aux_font():
     vector.set_font_line_height(80)
 
 presto.set_backlight(0.2)
-display.set_font("bitmap8")
 vector.set_antialiasing(ANTIALIAS_BEST)
+messages = ui.Screen(presto)  # draws status messages like "Connecting..."
 set_time_font()
 
-# Time zone and DST rules: picked on screen (swipe up) and saved in
-# settings.json. Until one is picked, TIMEZONE_OFFSET / USE_US_DST from
-# secrets.py are used. See timezone.py.
+# Time zone and DST rules: picked on screen (first-time setup, then swipe up)
+# and saved in settings.json. See timezone.py.
 tz = timezone.load()
 
 # Re-sync with NTP periodically to correct RTC drift
 RESYNC_SECONDS = 6 * 3600   # every 6 hours after a good sync
 RETRY_SECONDS = 10 * 60     # retry sooner if a sync fails
 next_sync = 0
+time_known = False          # True once a sync (or the set-time screen) has set the clock
 
 # current time and action flags
 first_render = True
@@ -116,26 +118,29 @@ def clear_screen():
     presto.update()
 
 def show_message(text):
-    display.set_pen(BLACK_PEN)
-    display.clear()
-    display.set_pen(WHITE_PEN)
-    display.text(f"{text}", 5, 10, WIDTH, 2)
-    presto.update()
+    # centered, in the same font as the Wi-Fi and time zone screens
+    messages.message(text)
 
 def failure(message):
+    show_message(message)
     while True:
-        show_message(message)
+        time.sleep(1)
 
 # Set the correct time using the NTP service
 def set_time(loopOnFail):
-    global next_sync, tz
+    global next_sync, tz, time_known, first_render
     try:
         # reconnect if the Wi-Fi dropped since the last sync
         if not network.WLAN(network.STA_IF).isconnected():
-            wifi_setup.connect()
+            if not wifi_setup.connect():
+                # ntptime hangs for minutes without a network, so don't try
+                raise OSError("No Wi-Fi: " + wifi_setup.last_error)
         # set RTC to UTC via the ntp service
         ntptime.settime()
         next_sync = time.time() + RESYNC_SECONDS
+        if not time_known:
+            time_known = True
+            first_render = True  # replace the "Time not set" screen with the clock
         # about once a week, fetch the latest time zone rules from the website
         if timezone.maybe_refresh():
             tz = timezone.load()
@@ -143,8 +148,13 @@ def set_time(loopOnFail):
     except Exception as e:
         next_sync = time.time() + RETRY_SECONDS
         if loopOnFail:
-            failure(f"Unable to get time.\n\nCheck your network try again.\n\n{e}")
+            failure(f"Unable to get time.\n\nCheck your network and try again.\n\n{e}")
         return False
+
+# First-time setup starts with the time zone, which can't be skipped
+if not timezone.has_zone():
+    tz_picker.run(presto, required=True)
+    tz = timezone.load()
 
 # Clear the screen and set a message before the network call is made
 show_message("Connecting...")
@@ -154,8 +164,11 @@ if not wifi_setup.connect():
     # let the user pick a network on screen
     wifi_setup.run(presto, "Not connected: " + wifi_setup.last_error)
 
-show_message("Getting time...")
-set_time(False)
+if network.WLAN(network.STA_IF).isconnected():
+    show_message("Getting time...")
+    set_time(False)
+else:
+    next_sync = time.time() + RETRY_SECONDS  # setup was cancelled: no Wi-Fi yet
 
 clear_screen()
 
@@ -293,9 +306,235 @@ def get_local_time():
     utc_now = time.time()
     return time.localtime(utc_now + tz.utc_offset(utc_now))
 
+SET_STEP_PIXELS = 25  # drag distance that moves a number by one
+MIN_YEAR, MAX_YEAR = 2026, 2099
+MONTH_NAMES = ('', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+               'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
+
+def days_in_month(year, month):
+    if month == 2:
+        return 29 if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) else 28
+    return 30 if month in (4, 6, 9, 11) else 31
+
+def set_clock(year, month, day, hour, minute):
+    # Set the RTC, which holds UTC, so the local time reads as given
+    local = time.mktime((year, month, day, hour, minute, 0, 0, 0))
+    utc = local - tz.utc_offset(local - tz.std_offset)
+    year, month, day, hour, minute, second, weekday, _ = time.gmtime(utc)
+    machine.RTC().datetime((year, month, day, weekday, hour, minute, second, 0))
+
+def set_time_screen():
+    # No network, so ask for the time and date: a title and how-to, then a
+    # time line ("12:00 PM") and a date line ("Dec 2, 2026"), then Done.
+    # Drag any number down (later) or up (earlier); a flick keeps it rolling,
+    # like the time zone list. Tap AM/PM to switch it.
+    global first_render, time_known
+    year, month, day, hour, minute = get_local_time()[:5]
+    v = {"year": min(MAX_YEAR, max(MIN_YEAR, year)), "month": month,
+         "day": day, "hour": hour, "minute": minute}
+    screen = messages
+    TIME_SCALE, DATE_SCALE = 6, 4
+    TIME_Y, DATE_Y = 205, 310        # centers of the two lines
+    TIME_BAND, DATE_BAND = 110, 90   # touchable height of each line
+    for scale in (2, 3, DATE_SCALE, TIME_SCALE):
+        screen._vector(scale)        # loads the size and its capital height
+    caps = ui._cap_heights
+    def width(s, scale):
+        return int(screen.width(s, scale) + 0.5)  # display calls need whole pixels
+    hour_w = width("12", TIME_SCALE)
+    minute_w = width("88", TIME_SCALE)
+    # AM/PM is a small button, a little bigger than a keyboard key (48x62)
+    am_pm_w, am_pm_h = width("PM", 3) + 22, 70
+    done_box = (CX - 100, HEIGHT - 90, 200, 76)
+
+    def time_parts():
+        hour12 = v["hour"] % 12 or 12
+        am_pm = "PM" if v["hour"] >= 12 else "AM"
+        return [("hour", str(hour12), hour_w, 6), (None, ":", None, 6),
+                ("minute", "{:02d}".format(v["minute"]), minute_w, 20),
+                ("am_pm", am_pm, am_pm_w, 0)]
+
+    def date_parts():
+        return [("month", MONTH_NAMES[v["month"]], None, 16),
+                ("day", str(v["day"]), None, 0), (None, ",", None, 16),
+                ("year", str(v["year"]), None, 0)]
+
+    def layout(parts, scale):
+        # [(name, text, slot width or None, gap after)], centered on screen
+        # -> [(name, text, x, slot width)]
+        sized = [(n, t, w or width(t, scale), g) for n, t, w, g in parts]
+        x = (WIDTH - sum(w + g for _, _, w, g in sized)) // 2
+        placed = []
+        for n, t, w, g in sized:
+            placed.append((n, t, x, w))
+            x += w + g
+        return placed
+
+    def draw_line(is_time, active=None, pressed=False):
+        # redraw one line; the field being dragged is amber
+        scale, cy, band = ((TIME_SCALE, TIME_Y, TIME_BAND) if is_time
+                           else (DATE_SCALE, DATE_Y, DATE_BAND))
+        display.set_pen(BLACK_PEN)
+        display.rectangle(0, cy - band // 2, WIDTH, band)
+        top = cy - int(caps[scale]) // 2
+        for name, text, x, w in layout(time_parts() if is_time else date_parts(), scale):
+            pen = screen.ACCENT if name is not None and name == active else screen.FG
+            if name == "am_pm":  # a button
+                # plain text; white behind it while pressed, like a keyboard key
+                bg, pen = (screen.FG, screen.BG) if pressed else (BLACK_PEN, screen.FG)
+                display.set_pen(bg)
+                display.rectangle(x, cy - am_pm_h // 2, w, am_pm_h)
+                screen.center_text(text, x + w // 2, cy, 3, pen)
+            else:  # right-aligned in its slot, so the colon stays put
+                screen.text(text, x + w - width(text, scale), top, scale, pen)
+
+    def draw_done(pressed=False):
+        x, y, w, h = done_box
+        display.set_pen(BLACK_PEN)
+        display.rectangle(x, y, w, h)
+        if pressed:  # inverted while the finger is down
+            screen.button("Done", x, y, w, h, screen.FG, 3, screen.BG)
+        else:
+            screen.button("Done", x, y, w, h, screen.ACCENT, 3, screen.ACCENT_TEXT)
+
+    def field_at(x, y):
+        # the field nearest a touch, and whether it's on the time line
+        if abs(y - TIME_Y) <= TIME_BAND // 2:
+            is_time, parts, scale = True, time_parts(), TIME_SCALE
+        elif abs(y - DATE_Y) <= DATE_BAND // 2:
+            is_time, parts, scale = False, date_parts(), DATE_SCALE
+        else:
+            return None, None
+        fields = [(abs(x - (fx + w // 2)), n) for n, _, fx, w in layout(parts, scale) if n]
+        return min(fields)[1], is_time
+
+    def change(field, start, pull):
+        # set field to start moved one step per SET_STEP_PIXELS of pull; pull
+        # is upward, and dragging down counts up (like turning a wheel).
+        # True if it changed
+        steps = -int(pull / SET_STEP_PIXELS)
+        old = v[field]
+        if field == "hour":
+            v["hour"] = (start + steps) % 24      # past 11 flips AM/PM
+        elif field == "minute":
+            v["minute"] = (start + steps) % 60    # wraps without changing the hour
+        elif field == "month":
+            v["month"] = (start - 1 + steps) % 12 + 1
+        elif field == "day":
+            v["day"] = (start - 1 + steps) % days_in_month(v["year"], v["month"]) + 1
+        else:
+            v["year"] = min(MAX_YEAR, max(MIN_YEAR, start + steps))
+        v["day"] = min(v["day"], days_in_month(v["year"], v["month"]))
+        return v[field] != old
+
+    def wait_lift():
+        # follow the finger until it lifts; where it was last
+        x, y = touch.x, touch.y
+        while touch.state:
+            x, y = touch.x, touch.y
+            time.sleep_ms(10)
+            touch.poll()
+        return x, y
+
+    display.set_pen(BLACK_PEN)
+    display.clear()
+    screen.center_text("Set the time", CX, 34, 3, screen.ACCENT)
+    y = 74
+    for line in screen.wrap("Drag a number up or down to change it. Tap AM/PM to switch.",
+                            WIDTH - 60, 2):
+        screen.center_text(line, CX, y, 2, screen.DIM)
+        y += 26
+    draw_line(True)
+    draw_line(False)
+    draw_done()
+    presto.update()
+    screen.wait_release()
+
+    while True:
+        press = screen.wait_press()
+        if press is None:
+            continue  # idle: keep waiting
+        x0, y0 = press
+
+        bx, by, bw, bh = done_box
+        if bx <= x0 < bx + bw and by <= y0 < by + bh:
+            draw_done(True)
+            presto.update()
+            x, y = wait_lift()
+            if bx <= x < bx + bw and by <= y < by + bh:
+                set_clock(v["year"], v["month"], v["day"], v["hour"], v["minute"])
+                time_known = True  # show the date panel; a later sync corrects any drift
+                first_render = True
+                return
+            draw_done()
+            presto.update()
+            continue
+
+        field, is_time = field_at(x0, y0)
+        if field is None:
+            screen.wait_release()
+            continue
+        if field == "am_pm":
+            draw_line(True, pressed=True)
+            presto.update()
+            pressed_at = time.ticks_ms()
+            x, y = wait_lift()
+            # keep a quick tap's flash on screen long enough to see
+            time.sleep_ms(max(0, ui.TAP_FLASH_MS - time.ticks_diff(time.ticks_ms(), pressed_at)))
+            if field_at(x, y)[0] == "am_pm":
+                v["hour"] = (v["hour"] + 12) % 24
+            draw_line(True)
+            presto.update()
+            continue
+
+        # drag the number; a quick flick keeps it going and slows down
+        start = v[field]
+        draw_line(is_time, field)
+        presto.update()
+        samples = [(time.ticks_ms(), y0)]  # recent (time, y) for fling speed
+        y = y0
+        while touch.state:
+            y = touch.y
+            now = time.ticks_ms()
+            samples.append((now, y))
+            while len(samples) > 2 and time.ticks_diff(now, samples[1][0]) > ui.FLING_WINDOW_MS:
+                samples.pop(0)
+            if change(field, start, y0 - y):
+                draw_line(is_time, field)
+                presto.update()
+            time.sleep_ms(10)
+            touch.poll()
+
+        t0, first_y = samples[0]
+        t1, last_y = samples[-1]
+        elapsed = time.ticks_diff(t1, t0)
+        speed = (first_y - last_y) / elapsed if elapsed > 0 else 0  # px/ms, upward
+        if abs(speed) >= ui.FLING_MIN_SPEED:
+            pull = y0 - y
+            last = time.ticks_ms()
+            while abs(speed) > ui.FLING_STOP_SPEED:
+                touch.poll()
+                if touch.state:
+                    break  # a touch stops it (and starts the next drag)
+                now = time.ticks_ms()
+                dt = time.ticks_diff(now, last)
+                last = now
+                pull += speed * dt
+                if change(field, start, pull):
+                    draw_line(is_time, field)
+                    presto.update()
+                speed *= ui.FLING_FRICTION ** dt
+                time.sleep_ms(5)
+        draw_line(is_time)  # back to white
+        presto.update()
+
 def is_dim_hour(hour):
     return hour < DIM_HOUR_OFF or DIM_HOUR_ON <= hour
 
+
+# No network at startup: ask for the time instead of showing a made-up one
+if not time_known:
+    set_time_screen()
 
 # action loop
 while True:

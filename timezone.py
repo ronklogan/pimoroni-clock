@@ -240,6 +240,11 @@ def _legacy_rule():
     return rule
 
 
+def has_zone():
+    # True once a time zone has been picked on screen (first-time setup is done)
+    return "rule" in load_settings()
+
+
 def load():
     # The clock's current TimeZone
     settings = load_settings()
