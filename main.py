@@ -130,11 +130,10 @@ def failure(message):
 def set_time(loopOnFail):
     global next_sync, tz, time_known, first_render
     try:
-        # reconnect if the Wi-Fi dropped since the last sync
+        # ntptime hangs for minutes without a network, so don't try. The
+        # main loop reconnects with wifi_setup.check(), which doesn't block.
         if not network.WLAN(network.STA_IF).isconnected():
-            if not wifi_setup.connect():
-                # ntptime hangs for minutes without a network, so don't try
-                raise OSError("No Wi-Fi: " + wifi_setup.last_error)
+            raise OSError("No Wi-Fi")
         # set RTC to UTC via the ntp service
         ntptime.settime()
         next_sync = time.time() + RESYNC_SECONDS
@@ -162,13 +161,19 @@ show_message("Connecting...")
 if not wifi_setup.connect():
     # no saved network, or it's out of range / the password changed:
     # let the user pick a network on screen
-    wifi_setup.run(presto, "Not connected: " + wifi_setup.last_error)
+    # (meanwhile it keeps trying the saved network, and closes if that works)
+    wifi_setup.run(presto, "Not connected: " + wifi_setup.last_error, watch=True)
 
 if network.WLAN(network.STA_IF).isconnected():
     show_message("Getting time...")
     set_time(False)
 else:
-    next_sync = time.time() + RETRY_SECONDS  # setup was cancelled: no Wi-Fi yet
+    next_sync = 0  # no Wi-Fi yet: sync as soon as the saved network is back
+
+def sync_due():
+    # True when a time sync is due and the network is up. Doesn't block:
+    # while offline it keeps retrying the saved network in the background.
+    return time.time() >= next_sync and wifi_setup.check()
 
 clear_screen()
 
@@ -436,24 +441,38 @@ def set_time_screen():
             touch.poll()
         return x, y
 
-    display.set_pen(BLACK_PEN)
-    display.clear()
-    screen.center_text("Set the time", CX, 34, 3, screen.ACCENT)
-    y = 74
-    for line in screen.wrap("Drag a number up or down to change it. Tap AM/PM to switch.",
-                            WIDTH - 60, 2):
-        screen.center_text(line, CX, y, 2, screen.DIM)
-        y += 26
-    draw_line(True)
-    draw_line(False)
-    draw_done()
-    presto.update()
+    def redraw():
+        display.set_pen(BLACK_PEN)
+        display.clear()
+        screen.center_text("Set the time", CX, 34, 3, screen.ACCENT)
+        y = 74
+        for line in screen.wrap("Drag a number up or down to change it. Tap AM/PM to switch.",
+                                WIDTH - 60, 2):
+            screen.center_text(line, CX, y, 2, screen.DIM)
+            y += 26
+        draw_line(True)
+        draw_line(False)
+        draw_done()
+        presto.update()
+
+    redraw()
     screen.wait_release()
 
     while True:
-        press = screen.wait_press()
+        # while waiting, keep trying the saved network; once it's back, sync
+        # and close (the clock then shows the network's time)
+        screen.background = sync_due
+        try:
+            press = screen.wait_press()
+        finally:
+            screen.background = None
         if press is None:
-            continue  # idle: keep waiting
+            if sync_due():
+                show_message("Getting time...")
+                if set_time(False):
+                    return
+                redraw()
+            continue  # idle, or the sync failed: keep waiting
         x0, y0 = press
 
         bx, by, bw, bh = done_box
@@ -539,7 +558,7 @@ if not time_known:
 # action loop
 while True:
     # periodically re-sync the RTC with NTP to correct drift
-    if time.time() >= next_sync:
+    if sync_due():
         set_time(False)
 
     # unpack local time

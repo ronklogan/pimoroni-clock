@@ -7,6 +7,8 @@
 #
 #   import wifi_setup
 #   wifi_setup.connect()        # connect with the saved network, True/False
+#   wifi_setup.check()          # non-blocking: True if connected, else keeps
+#                               # retrying the saved network in the background
 #   wifi_setup.run(presto)      # open the setup screens, True if it connected
 
 import time
@@ -17,9 +19,11 @@ from ui import Screen, hit
 
 CONFIG_FILE = "wifi.json"
 CONNECT_TIMEOUT = 20        # seconds to wait for a connection
+RETRY_MS = 30_000           # check(): how often to retry the saved network
 MAX_PASSWORD = 63           # longest WPA2 passphrase
 
 last_error = ""
+_attempt_at = None          # ticks_ms of check()'s last attempt
 
 
 # ---------------------------------------------------------------------------
@@ -80,8 +84,38 @@ def connect(ssid=None, password=None, timeout=CONNECT_TIMEOUT):
     return False
 
 
+def start_connect():
+    # Start joining the saved network and return at once (the Wi-Fi chip
+    # carries on by itself). False if no network is saved.
+    global _attempt_at
+    _attempt_at = time.ticks_ms()
+    ssid, password = load_credentials()
+    if not ssid:
+        return False
+    wlan = network.WLAN(network.STA_IF)
+    wlan.active(True)
+    if not wlan.isconnected():
+        wlan.disconnect()  # drop a stalled attempt before starting over
+        if password:
+            wlan.connect(ssid, password)
+        else:
+            wlan.connect(ssid)
+    return True
+
+
+def check():
+    # Non-blocking, cheap enough to call many times a second: True if
+    # connected; otherwise retries the saved network every RETRY_MS.
+    if network.WLAN(network.STA_IF).isconnected():
+        return True
+    if _attempt_at is None or time.ticks_diff(time.ticks_ms(), _attempt_at) >= RETRY_MS:
+        start_connect()
+    return False
+
+
 def scan():
-    # Returns [(name, rssi, secured)], strongest first, one entry per name.
+    # Returns [(name, rssi, secured)], the saved network first, then
+    # strongest first, one entry per name.
     wlan = network.WLAN(network.STA_IF)
     wlan.active(True)
     best = {}
@@ -96,7 +130,8 @@ def scan():
         if name not in best or rssi > best[name][0]:
             best[name] = (rssi, security != 0)
     networks = [(name, rssi, secured) for name, (rssi, secured) in best.items()]
-    networks.sort(key=lambda n: -n[1])
+    saved = load_credentials()[0]
+    networks.sort(key=lambda n: (n[0] != saved, -n[1]))  # saved one first
     return networks
 
 
@@ -136,6 +171,7 @@ class _UI(Screen):
         # Returns (name, secured), "rescan", or None to cancel.
         page = 0
         pages = max(1, (len(networks) + ROWS_PER_PAGE - 1) // ROWS_PER_PAGE)
+        saved = load_credentials()[0]
         while True:
             self.clear()
             self.text("Wi-Fi networks", 10, 8, 3, self.ACCENT)
@@ -150,7 +186,12 @@ class _UI(Screen):
                 y = LIST_TOP + i * ROW_H
                 self.display.set_pen(self.ROW)
                 self.display.rectangle(4, y + 2, self.w - 8, ROW_H - 4)
-                self.text(self.fit(name, self.w - 80, 3), 14, y + 13, 3)
+                room = self.w - 80
+                if name == saved:  # tag the saved network
+                    label_w = self.width("Saved", 2)
+                    room -= label_w + 12
+                    self.text("Saved", self.w - 62 - label_w, y + 18, 2, self.DIM)
+                self.text(self.fit(name, room, 3), 14, y + 13, 3)
                 self.draw_bars(self.w - 50, y + ROW_H - 12, _bars(rssi))
                 buttons.append((0, y, self.w, ROW_H, ("pick", name, secured)))
             if not networks:
@@ -170,7 +211,7 @@ class _UI(Screen):
 
             tap = self.wait_tap()
             if tap is None:
-                return None
+                return None  # idle timeout, or the saved network came back
             action = hit(buttons, tap)
             if action is None:
                 continue
@@ -299,18 +340,27 @@ class _UI(Screen):
                 draw_box()
                 self.presto.update()
 
-    def flow(self, message):
+    def flow(self, message, watch):
         while True:
             self.status("Scanning...")
             try:
                 networks = scan()
             except OSError:
                 networks = []
-            choice = self.pick_network(networks, message)
+            if watch:  # while the list is up, keep trying the saved network
+                self.background = check
+            try:
+                choice = self.pick_network(networks, message)
+            finally:
+                self.background = None
             message = None
             if choice == "rescan":
                 continue
             if choice is None:
+                if watch and network.WLAN(network.STA_IF).isconnected():
+                    self.status("Connected!", load_credentials()[0] or "")
+                    time.sleep(1.5)
+                    return True
                 return False
 
             name, secured = choice
@@ -330,16 +380,18 @@ class _UI(Screen):
                     break
 
 
-def run(presto, message=None):
+def run(presto, message=None, watch=False):
     # Show the Wi-Fi setup screens. Returns True if a network was joined.
+    # watch=True: while the network list is up, keep retrying the saved
+    # network, and close the screens if it connects.
     # The caller should redraw its own screen afterwards.
     ui = _UI(presto)
     ui.wait_release()  # the finger that opened us may still be down
-    joined = ui.flow(message)
+    joined = ui.flow(message, watch)
     if not joined and not network.WLAN(network.STA_IF).isconnected():
-        # a failed attempt dropped the old connection; go back to it
-        ui.status("Reconnecting...")
-        connect()
+        # a failed attempt dropped the old connection; start getting it back
+        # without waiting for it
+        start_connect()
     ui.clear()
     presto.update()
     return joined

@@ -4,7 +4,7 @@
 import time
 from picovector import ANTIALIAS_BEST, PicoVector
 
-IDLE_TIMEOUT_MS = 120_000   # setup screens close after 2 minutes with no taps
+IDLE_TIMEOUT_MS = 300_000   # setup screens close after 5 minutes with no taps
 # A list row lights up only once a finger has rested on it this long without
 # moving more than ROW_HOLD_SLOP px, so the start of a scroll doesn't flash the
 # row under it. A quicker tap still gets a brief flash before the row is picked.
@@ -47,6 +47,7 @@ class Screen:
         self.presto = presto
         self.display = presto.display
         self.touch = presto.touch
+        self.background = None  # optional check run while waiting for a touch
         d = self.display
         self.w, self.h = d.get_bounds()
         self.BG = d.create_pen(0, 0, 0)
@@ -184,12 +185,15 @@ class Screen:
 
     def wait_press(self):
         # wait for a finger to go down; (x, y), or None after the idle timeout
+        # or as soon as self.background(), if set, returns True
         start = time.ticks_ms()
         while True:
             self.touch.poll()
             if self.touch.state:
                 return self.touch.x, self.touch.y
             if time.ticks_diff(time.ticks_ms(), start) > IDLE_TIMEOUT_MS:
+                return None
+            if self.background is not None and self.background():
                 return None
             time.sleep_ms(20)
 
