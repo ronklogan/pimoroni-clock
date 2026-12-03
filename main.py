@@ -2,6 +2,7 @@
 # NAME Bedroom Clock
 # DESC Bedroom clock
 
+import math
 import time
 import machine
 import network
@@ -12,7 +13,7 @@ import ui
 import wifi_setup
 from presto import Presto
 from touch import Button
-from picovector import ANTIALIAS_BEST, PicoVector, Polygon, Transform
+from picovector import ANTIALIAS_BEST, PicoVector, Transform
 
 STEP = 0.05
 PADDING = 10
@@ -25,8 +26,9 @@ DIM_HOUR_OFF = 5
 SHADOW_VALUE = 0.3
 SHADOW_OFFSET = 5
 
-MONTHS = ('', 'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC')
-WEEKDAYS = ('MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN')
+MONTHS = ('', 'JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY',
+          'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER')
+WEEKDAYS = ('MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY')
 COLON_TEXT = ":"
 
 BLACK_COLOR = (0.0, 0.0, 0.0)
@@ -44,21 +46,23 @@ COLOR_COUNT = len(COLORS)
 presto = Presto(ambient_light=False, full_res=True)
 touch = presto.touch
 display = presto.display
-vector = PicoVector(display)
 
-def set_time_font():
-    vector.set_font("OpenSans-ExtraBold.af", 200)
-    vector.set_font_align(0)
-    
-def set_aux_font():
-    vector.set_font("OpenSans-SemiBold.af", 72)
-    vector.set_font_align(0)
-    vector.set_font_line_height(80)
+# One PicoVector per font and size, each loaded once: set_font() reads the
+# font file from flash, far too slow to do on every frame.
+LABEL_POINTS = 40   # date panel: weekday and month names ("WEDNESDAY" is 196 px)
+DAY_POINTS = 140    # date panel: day of the month
+vector = PicoVector(display)        # the time digits and colon
+label_vector = PicoVector(display)
+day_vector = PicoVector(display)
+for v, font, points in ((vector, "OpenSans-ExtraBold.af", 200),
+                        (label_vector, "OpenSans-Bold.af", LABEL_POINTS),
+                        (day_vector, "OpenSans-ExtraBold.af", DAY_POINTS)):
+    v.set_antialiasing(ANTIALIAS_BEST)
+    v.set_font(font, points)
+    v.set_font_align(0)
 
 presto.set_backlight(0.2)
-vector.set_antialiasing(ANTIALIAS_BEST)
 messages = ui.Screen(presto)  # draws status messages like "Connecting..."
-set_time_font()
 
 # Time zone and DST rules: picked on screen (first-time setup, then swipe up)
 # and saved in settings.json. See timezone.py.
@@ -182,6 +186,18 @@ bg = Button(0, 0, WIDTH, HEIGHT)
 
 _, _, two_digits_width, two_digit_height = vector.measure_text("88")
 
+# Seconds ring: a line around the edge of the screen that starts at 12
+# o'clock and goes clockwise once a minute, drawn in one minute and erased
+# in the next. The digits keep RING_MARGIN px clear of the screen edge.
+RING_INSET = 2      # px from the screen edge
+RING_WIDTH = 2
+RING_RADIUS = 20  # rounded corners, at the ring's outer edge
+# Boxes that get cleared for redrawing stay this far from the screen edge,
+# clear of the ring: its rounded corners reach about 10 px in
+RING_CLEAR = 10
+RING_VALUE = 0.8   # brightness, relative to the digits
+RING_MARGIN = 12
+
 # Each quadrant holds two fixed-width digit slots (tens, ones), each half the
 # width of "88", with DIGIT_GAP_PIXELS between them. Every digit is centered in
 # its own slot, so the hour and minute digits line up vertically whatever their
@@ -205,12 +221,15 @@ DIGIT_NUDGE_PIXELS = (
     0,  # 9
 )
 
-x_scale = (CX - PADDING - SHADOW_OFFSET - DIGIT_GAP_PIXELS) / two_digits_width
-y_scale = (CY - PADDING - SHADOW_OFFSET) / two_digit_height
+x_scale = (CX - PADDING - SHADOW_OFFSET - DIGIT_GAP_PIXELS - RING_MARGIN) / two_digits_width
+y_scale = (CY - PADDING - SHADOW_OFFSET - RING_MARGIN) / two_digit_height
 
 SLOT_WIDTH = two_digits_width / 2
 GAP_WIDTH = DIGIT_GAP_PIXELS / x_scale          # in font units
-DIGITS_RIGHT = WIDTH / x_scale - SHADOW_OFFSET  # right edge of the ones slot
+DIGITS_RIGHT = (WIDTH - RING_MARGIN) / x_scale - SHADOW_OFFSET  # right edge of the ones slot
+
+HOUR_BASELINE = CY
+MINUTE_BASELINE = HEIGHT - RING_MARGIN
 
 def digit_x(ch, slot):
     # Font-unit x where draw_digits draws ch's shadow in slot 0 (tens) or
@@ -240,11 +259,14 @@ def box_left(tens_digits):
 HOUR_BOX_LEFT = box_left("1")
 MINUTE_BOX_LEFT = box_left("012345")
 
-hour_box = Polygon()
-hour_box.rectangle(HOUR_BOX_LEFT, 0, WIDTH - HOUR_BOX_LEFT, CY)
+# (x, y, w, h); inside the seconds ring, so clearing a box never cuts it
+HOUR_BOX = (HOUR_BOX_LEFT, RING_CLEAR, WIDTH - RING_CLEAR - HOUR_BOX_LEFT, CY - RING_CLEAR)
+MINUTE_BOX = (MINUTE_BOX_LEFT, CY, WIDTH - RING_CLEAR - MINUTE_BOX_LEFT, CY - RING_CLEAR)
 
-minute_box = Polygon()
-minute_box.rectangle(MINUTE_BOX_LEFT, CY, WIDTH - MINUTE_BOX_LEFT, CY)
+_, _, colon_width, colon_height = vector.measure_text(COLON_TEXT)
+COLON_X = int(CY - colon_width - COLON_PADDING)
+COLON_BASELINE = int((CY + MINUTE_BASELINE + colon_height) / 2)
+COLON_BOX = (RING_CLEAR, CY, MINUTE_BOX_LEFT - RING_CLEAR, CY - RING_CLEAR)
 
 def draw_digits(digits, baseline):
     # digits is a two-character string; a space leaves that slot empty.
@@ -266,33 +288,159 @@ def draw_digits(digits, baseline):
     transform.reset()
     vector.set_transform(transform)
 
+def hour_text(hour):
+    return "{:>2}".format((hour % 12) or 12)
+
+def minute_text(minute):
+    return "{:02d}".format(minute)
+
 def draw_hour(hour):
     display.set_pen(BLACK_PEN)
-    vector.draw(hour_box)
-    draw_digits("{:>2}".format((hour % 12) or 12), CY)
+    display.rectangle(*HOUR_BOX)
+    draw_digits(hour_text(hour), HOUR_BASELINE)
 
 def draw_minute(minute):
     display.set_pen(BLACK_PEN)
-    vector.draw(minute_box)
-    draw_digits("{:02d}".format(minute), HEIGHT)
-    
-def draw_colon(second):
-    _, _, colon_text_width, colon_text_height = vector.measure_text(COLON_TEXT)
-    colon_x = int(CY - colon_text_width - COLON_PADDING)
-    colon_baseline = int((3 * CY + colon_text_height) / 2)
-    
-    display.set_pen(get_shadow_pen() if second % 2 == 1 else get_pen())
-    vector.text(COLON_TEXT, colon_x, colon_baseline)
-    
+    display.rectangle(*MINUTE_BOX)
+    draw_digits(minute_text(minute), MINUTE_BASELINE)
+
+# Digits roll when they change: the old one slides up and out of its box
+# while the new one slides up into place from below.
+ROLL_MS = 450
+
+def set_clip(box=None):
+    # clip both the display and the vector text to box (x, y, w, h)
+    if box is None:
+        display.remove_clip()
+        vector.set_clip((0, 0, WIDTH, HEIGHT))
+    else:
+        display.set_clip(*box)
+        vector.set_clip(box)
+
+def roll(changes, each_frame):
+    # changes: [(old text, new text, baseline, box)] for the hours and/or
+    # minutes. Digits that didn't change stay put. each_frame() draws
+    # whatever else moves (colon, ring) before each screen update.
+    span = CY - RING_CLEAR  # far enough to move a digit out of its box
+    start = time.ticks_ms()
+    while True:
+        t = min(1, time.ticks_diff(time.ticks_ms(), start) / ROLL_MS)
+        d = int(span * t * t * (3 - 2 * t))  # ease in and out
+        for old, new, baseline, box in changes:
+            keep = "".join(o if o == n else " " for o, n in zip(old, new))
+            going = "".join(" " if o == n else o for o, n in zip(old, new))
+            coming = "".join(" " if o == n else n for o, n in zip(old, new))
+            set_clip(box)
+            display.set_pen(BLACK_PEN)
+            display.rectangle(*box)
+            draw_digits(keep, baseline)
+            draw_digits(going, baseline - d)
+            draw_digits(coming, baseline + span - d)
+        set_clip()
+        each_frame()
+        presto.update()
+        if t >= 1:
+            return
+
+# The colon breathes: it fades smoothly down and back up.
+BREATH_MS = 4000   # one breath
+COLON_MIN = 0.2    # dimmest, as a fraction of full brightness
+
+def draw_colon():
+    phase = time.ticks_ms() % BREATH_MS / BREATH_MS
+    level = COLON_MIN + (1 - COLON_MIN) * (0.5 + 0.5 * math.cos(2 * math.pi * phase))
+    hue, sat, _ = COLORS[color_index]
+    display.set_pen(BLACK_PEN)
+    display.rectangle(*COLON_BOX)
+    display.set_pen(display.create_pen_hsv(hue, sat, (DIMMED_VALUE if dimmed else 1.0) * level))
+    vector.text(COLON_TEXT, COLON_X, COLON_BASELINE)
+
+# The ring's path, clockwise from 12 o'clock: straight runs along the sides
+# and quarter circles at the corners. Each run is (kind, length, params).
+def _ring_runs():
+    a, w, r = RING_INSET, RING_WIDTH, RING_RADIUS
+    near, far_x, far_y = a + r, WIDTH - a - r, HEIGHT - a - r  # corner centers
+    rc = r - w / 2                     # arc radius along the line's middle
+    arc = int(math.pi / 2 * rc + 0.5)  # length of each quarter circle
+    return (
+        ("top", far_x - CX, CX),              # 12 o'clock to the top right
+        ("arc", arc, (far_x, near, -math.pi / 2, rc)),
+        ("right", far_y - near, near),
+        ("arc", arc, (far_x, far_y, 0, rc)),
+        ("bottom", far_x - near, far_x),      # right to left
+        ("arc", arc, (near, far_y, math.pi / 2, rc)),
+        ("left", far_y - near, far_y),        # bottom to top
+        ("arc", arc, (near, near, math.pi, rc)),
+        ("top", CX - near, near),             # top left to 12 o'clock
+    )
+
+RING_RUNS = _ring_runs()
+RING_LENGTH = sum(n for _, n, _ in RING_RUNS)
+
+def draw_run(kind, n, at, s0, s1):
+    # paint pixels s0..s1 along one run
+    a, w = RING_INSET, RING_WIDTH
+    if kind == "top":
+        display.rectangle(at + s0, a, s1 - s0, w)
+    elif kind == "right":
+        display.rectangle(WIDTH - a - w, at + s0, w, s1 - s0)
+    elif kind == "bottom":
+        display.rectangle(at - s1, HEIGHT - a - w, s1 - s0, w)
+    elif kind == "left":
+        display.rectangle(a, at - s1, w, s1 - s0)
+    else:  # a corner: a small square per pixel along the quarter circle
+        cx, cy, angle0, rc = at
+        for i in range(s0, s1):
+            angle = angle0 + (i + 0.5) / n * math.pi / 2
+            display.rectangle(int(cx + rc * math.cos(angle) - w / 2),
+                              int(cy + rc * math.sin(angle) - w / 2), w, w)
+
+def draw_ring(p0, p1, pen):
+    # paint the ring from p0 to p1 px along it, measured from 12 o'clock
+    display.set_pen(pen)
+    start = 0
+    for kind, n, at in RING_RUNS:
+        s0, s1 = max(p0 - start, 0), min(p1 - start, n)
+        if s0 < s1:
+            draw_run(kind, n, at, s0, s1)
+        start += n
+
+def get_ring_pen():
+    hue, sat, _ = COLORS[color_index]
+    return display.create_pen_hsv(hue, sat, (DIMMED_VALUE if dimmed else 1.0) * RING_VALUE)
+
+ring_pos = 0           # px of the ring done (drawn or erased) this minute
+ring_filling = True    # this minute draws the line; the next erases it
+second_started = 0     # ticks_ms when the current second began
+
+def update_ring(minute, second, full=False):
+    # Move the ring's end to where it belongs, smoothly within each second
+    global ring_pos, ring_filling
+    frac = min(999, time.ticks_diff(time.ticks_ms(), second_started)) / 1000
+    pos = int((second + frac) / 60 * RING_LENGTH)
+    filling = minute % 2 == 0
+    if full or filling != ring_filling or pos < ring_pos:
+        pen = get_ring_pen()
+        done, rest = (pen, BLACK_PEN) if filling else (BLACK_PEN, pen)
+        draw_ring(0, pos, done)
+        draw_ring(pos, RING_LENGTH, rest)
+    elif pos > ring_pos:
+        draw_ring(ring_pos, pos, get_ring_pen() if filling else BLACK_PEN)
+    ring_pos, ring_filling = pos, filling
+
+# Date panel (top left): weekday, a big day number, the month, in the
+# digits' color and sized to read from across the room. Baselines are
+# chosen to center the block in the top half with 16 px gaps.
+PANEL_X = 22
+DAY_INDENT = 14  # the day number sits a little in from the names
+
 def draw_aux(month, day, weekday):
-    display.set_pen(BLACK_PEN);
+    display.set_pen(BLACK_PEN)
     display.clear()
-    
-    set_aux_font()
     display.set_pen(get_pen())
-    
-    text = f"{WEEKDAYS[weekday]}\n{MONTHS[month]}\n{day}"
-    vector.text(text, 0, 50)
+    label_vector.text(WEEKDAYS[weekday], PANEL_X, 71)
+    day_vector.text(str(day), PANEL_X + DAY_INDENT, 169)
+    label_vector.text(MONTHS[month], PANEL_X, 208)
 
 def adjust_ambient():
     global led_color
@@ -567,6 +715,9 @@ while True:
 
     # set action flags (compare against the last render, so DST changes and
     # NTP corrections that jump the clock are picked up too)
+    if second != current_time[2]:
+        second_started = time.ticks_ms()  # for the ring's smooth motion
+    shown_hour, shown_minute = current_time[0], current_time[1]
     if first_render or day != current_day:
         first_render = False
         day_change = True
@@ -629,27 +780,27 @@ while True:
         touch_down = False
 
     # perform actions
+    def animate():
+        # the parts that move every frame
+        draw_colon()
+        update_ring(minute, second)
+
     if day_change:
         draw_aux(month, day, weekday)
-        set_time_font()
         draw_hour(hour)
         draw_minute(minute)
-        draw_colon(second)
+        draw_colon()
+        update_ring(minute, second, full=True)
         presto.update()
-    elif hour_change:
-        set_time_font()
-        draw_hour(hour)
-        draw_minute(minute)
-        draw_colon(second)
-        presto.update()
-    elif minute_change:
-        set_time_font()
-        draw_minute(minute)
-        draw_colon(second)
-        presto.update()
-    elif second_tick:
-        set_time_font()
-        draw_colon(second)
+    elif hour_change or minute_change:
+        changes = []
+        if hour_text(hour) != hour_text(shown_hour):
+            changes.append((hour_text(shown_hour), hour_text(hour), HOUR_BASELINE, HOUR_BOX))
+        if minute != shown_minute:
+            changes.append((minute_text(shown_minute), minute_text(minute), MINUTE_BASELINE, MINUTE_BOX))
+        roll(changes, animate)
+    else:
+        animate()
         presto.update()
     
     # adjust the LED brightness
