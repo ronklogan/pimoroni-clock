@@ -727,12 +727,6 @@ async def clock_task():
     while True:
         frame_start = time.ticks_ms()
 
-        # a downloaded moon picture is decoded between frames, since that
-        # draws on the screen; then the whole face is redrawn
-        if moon_picture.ready():
-            moon_picture.load()
-            first_render = True
-
         _, month, day, hour, minute, second, weekday, _ = get_local_time()
 
         # what changed since the last frame (compare against what's shown, so
@@ -848,9 +842,11 @@ async def zones_task():
         await asyncio.sleep(60)
 
 async def moon_task():
+    global first_render
     while True:
         if time_known and online() and moon_picture.due(time.time()):
-            await moon_picture.download(time.time())  # clock_task loads it
+            if await moon_picture.download(time.time()):
+                first_render = True  # redraw the face with the new picture
         await asyncio.sleep(5)
 
 async def keep_running(name, task):
