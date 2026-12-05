@@ -4,9 +4,22 @@ Use Thonny to connect to and edit the source files.
 
 ## Files to copy to the Presto
 
-`main.py`, `ui.py`, `wifi_setup.py`, `timezone.py`, `tz_picker.py`, `zones.json`, the `OpenSans-*.af` fonts, and (optionally) `secrets.py`. The `tests/` folder stays on your computer.
+`main.py`, `config.py`, `ui.py`, `wifi_setup.py`, `timezone.py`, `tz_picker.py`, `net.py`, `moon.py`, `alexa.py`, `mqtt.py`, `zones.json`, the `OpenSans-*.af` fonts, the `certs/` folder (for Alexa; see below), and (optionally) `secrets.py`. The `tests/`, `tools/` and `docs/` folders stay on your computer.
 
 Copy `secrets.example.py` to `secrets.py` and add the Wi-Fi network name and password, or set Wi-Fi up on screen instead (below). The clock re-syncs with NTP every 6 hours to correct drift.
+
+## Configuration
+
+`config.py` says where the clock gets its data from. The defaults are the original author's servers:
+
+| Setting | What it's for | Set to `None` and… |
+|---|---|---|
+| `ZONES_URL` | A fresh `zones.json` about once a week | the clock keeps using the `zones.json` you copied to it |
+| `DETECT_URL` | The time zone for the clock's IP address, when it joins a network | you pick the time zone on screen |
+| `MOON_URL` | A moon picture every 6 hours (format in `moon.py`) | there's no moon |
+| `IOT_THING` | Alexa: the AWS IoT thing the clock follows | (only used once `certs/` holds a certificate) |
+
+Everything else works without any of them.
 
 ## Gestures
 
@@ -17,11 +30,17 @@ Copy `secrets.example.py` to `secrets.py` and add the Wi-Fi network name and pas
 | Swipe down from the top edge | Wi-Fi setup |
 | Swipe up from the bottom edge | Time zone |
 
-Tapping does nothing, so a sleepy bump won't change anything.
+Tapping does nothing, so a sleepy bump won't change anything. The exception: when Alexa has turned the screen off, any touch turns it back on.
+
+## Alexa
+
+"Alexa, set the bedroom clock to blue", "…turn off the bedroom clock", "…set the bedroom clock to 50 percent" (backlight), "…set the bedroom clock display to dim / bright / auto", and "Alexa, turn on clock sync". The clock follows its AWS IoT Device Shadow over MQTT (`alexa.py`, `mqtt.py`), which an Alexa Smart Home skill updates. This needs your own AWS account and Amazon developer account; the design, and what to set up on the AWS and Alexa side, are in [docs/alexa-architecture.md](docs/alexa-architecture.md).
+
+The clock's certificate and key go in `certs/` (git-ignored): `tools/iot_certs.sh` makes the key and downloads the certificate, and `python3 tools/run_iot_test.py` copies them to the Presto and checks the connection. Without `certs/`, the clock works as before, without voice control.
 
 ## Starting up
 
-The first time it starts, the clock opens the Wi-Fi screen. Once it's on a network, it sets the time and looks up its time zone from its IP address (`https://www.ronklogan.com/clock/timezone`, served by the website-infra repo; a VPN gives the VPN's zone). The clock uses that zone straight away; swipe up to change it. If the lookup fails, or you cancel the Wi-Fi screen, you must pick a zone (Cancel is grayed out). Without Wi-Fi, you then set the date and time by hand.
+The first time it starts, the clock opens the Wi-Fi screen. Once it's on a network, it sets the time and looks up its time zone from its IP address (`DETECT_URL` in `config.py`; a VPN gives the VPN's zone). The clock uses that zone straight away; swipe up to change it. If the lookup fails, or you cancel the Wi-Fi screen, you must pick a zone (Cancel is grayed out). Without Wi-Fi, you then set the date and time by hand.
 
 After that, if the saved network can't be reached at startup, the Wi-Fi screen opens with a Retry button. Cancel it and the clock asks for the time zone (Cancel keeps the current one) and then the date and time. Join a different network and the clock looks up its time zone again; only if it differs from the saved one does the time zone screen open, on the saved zone.
 
@@ -35,7 +54,7 @@ Swipe up from the bottom: pick a region, then drag to scroll and tap a city. Eac
 
 `zones.json` lists every time zone with its daylight saving rule, e.g. `"America/Los_Angeles": "PST8PDT,M3.2.0,M11.1.0"` (UTC−8, DST from the 2nd Sunday in March to the 1st Sunday in November). The clock works out DST changes itself from that rule, offline.
 
-The list is rebuilt weekly from the official tz database by the `ClockZones` stack in the [website-infra](https://github.com/ronklogan/website-infra) repo and published at `https://www.ronklogan.com/clock/zones.json`. About once a week, after a time sync, the clock downloads it and updates the saved rule if your zone's rules changed. To use a different URL, set `ZONES_URL` in `secrets.py`. The copy of `zones.json` in this repo is the starting point, so the picker also works offline or before that stack is deployed.
+The author's server rebuilds the list weekly from the official tz database (`ZONES_URL` in `config.py`). About once a week, after a time sync, the clock downloads it and updates the saved rule if your zone's rules changed. The copy of `zones.json` in this repo is the starting point, so the picker also works offline, or with `ZONES_URL = None`.
 
 Until a zone is picked on screen, the clock uses `TIMEZONE_OFFSET` (standard/winter hours from UTC, e.g. `-8`) and `USE_US_DST` from `secrets.py`, as before.
 

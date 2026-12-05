@@ -1,19 +1,30 @@
 #!/usr/bin/env bash
 # The clock's AWS IoT key and certificate, in certs/ (git-ignored).
 #
-#   tools/iot_certs.sh csr     new private key in certs/, and its certificate request
-#                              in website-infra/iot/ (deploy ClockAlexa after this)
-#   tools/iot_certs.sh fetch   after a deploy: download the signed certificate, the
-#                              Amazon root CA and the IoT endpoint into certs/
+#   tools/iot_certs.sh csr     new private key in certs/, and a certificate request
+#                              (CN = IOT_THING from config.py) in CSR_DIR
+#   tools/iot_certs.sh fetch   once AWS IoT has signed it: download the certificate,
+#                              the Amazon root CA and the IoT endpoint into certs/
 #
 # Then copy certs/ to the clock: python3 tools/run_iot_test.py does it and tests
 # the connection. The private key never leaves this computer and the clock.
-# Set WEBSITE_INFRA if that repo isn't at ~/Projects/website-infra.
+#
+# Settings (environment variables):
+#   CSR_DIR  where the request goes. Default: the author's infrastructure repo
+#            (~/Projects/website-infra/iot, or $WEBSITE_INFRA/iot) if it's there,
+#            otherwise certs/. Have AWS IoT sign it, e.g. aws iot
+#            create-certificate-from-csr --set-as-active (docs/alexa-architecture.md).
+#   CERT_ID  the signed certificate's ID. Default: the ClockAlexa stack's
+#            CertificateId output (the author's setup).
+#   REGION   default us-east-1
 set -euo pipefail
 cd "$(dirname "$0")/.."
-THING=ronklogan-presto-clock
-REGION=us-east-1
+THING=$(python3 -I -c 'import ast; print(next(n.value.value for n in ast.parse(open("config.py").read()).body if isinstance(n, ast.Assign) and n.targets[0].id == "IOT_THING"))')
+REGION=${REGION:-us-east-1}
 INFRA=${WEBSITE_INFRA:-$HOME/Projects/website-infra}
+if [ -z "${CSR_DIR:-}" ]; then
+  if [ -d "$INFRA/iot" ]; then CSR_DIR="$INFRA/iot"; else CSR_DIR=certs; fi
+fi
 
 mkdir -p certs && chmod 700 certs
 umask 077
@@ -22,12 +33,12 @@ case "${1:-}" in
     openssl ecparam -name prime256v1 -genkey -noout -out certs/device.key.pem
     openssl ec -in certs/device.key.pem -outform DER -out certs/device.key.der 2>/dev/null
     rm -f certs/device.crt.pem certs/device.crt.der
-    (umask 022; openssl req -new -key certs/device.key.pem -subj "/CN=$THING" -out "$INFRA/iot/$THING.csr")
-    echo "New key in certs/, request in $INFRA/iot/$THING.csr. Deploy ClockAlexa, then run: $0 fetch"
+    (umask 022; openssl req -new -key certs/device.key.pem -subj "/CN=$THING" -out "$CSR_DIR/$THING.csr")
+    echo "New key in certs/, request in $CSR_DIR/$THING.csr. Once AWS IoT has signed it, run: $0 fetch"
     ;;
   fetch)
-    id=$(aws cloudformation describe-stacks --region $REGION --stack-name ClockAlexa \
-      --query "Stacks[0].Outputs[?OutputKey=='CertificateId'].OutputValue" --output text)
+    id=${CERT_ID:-$(aws cloudformation describe-stacks --region $REGION --stack-name ClockAlexa \
+      --query "Stacks[0].Outputs[?OutputKey=='CertificateId'].OutputValue" --output text)}
     aws iot describe-certificate --region $REGION --certificate-id "$id" \
       --query certificateDescription.certificatePem --output text > certs/device.crt.pem
     openssl x509 -in certs/device.crt.pem -outform DER -out certs/device.crt.der
@@ -40,5 +51,5 @@ case "${1:-}" in
     echo "certs/ is ready: $(openssl x509 -in certs/device.crt.pem -noout -subject -enddate | tr '\n' ' ')"
     ;;
   *)
-    sed -n '2,11p' "$0"; exit 2 ;;
+    sed -n '2,19p' "$0"; exit 2 ;;
 esac

@@ -7,8 +7,8 @@
 # The rule gives the standard offset and, for zones with daylight saving time,
 # when DST starts and ends each year, so no internet is needed to keep correct
 # local time. zones.json (every zone and its rule) is built weekly from the
-# official tz database by a Lambda in the website-infra repo and published at
-# ZONES_URL. The clock keeps a copy on flash and refreshes it about weekly.
+# official tz database and published at ZONES_URL (config.py). The clock keeps
+# a copy on flash and refreshes it about weekly.
 #
 #   import timezone
 #   tz = timezone.load()              # current zone from settings.json
@@ -20,9 +20,11 @@
 import json
 import time
 
-ZONES_URL = "https://www.ronklogan.com/clock/zones.json"
+import config
+
+ZONES_URL = config.ZONES_URL    # None: never refresh zones.json
 # Returns the caller's IANA zone name as plain text, or 204 if it can't tell
-DETECT_URL = "https://www.ronklogan.com/clock/timezone"
+DETECT_URL = config.DETECT_URL  # None: never detect
 DETECT_TIMEOUT = 10  # seconds
 ZONES_FILE = "zones.json"
 SETTINGS_FILE = "settings.json"
@@ -277,15 +279,13 @@ def load_zones():
 
 
 def zones_url():
-    try:
-        import secrets
-        return getattr(secrets, "ZONES_URL", ZONES_URL)
-    except ImportError:
-        return ZONES_URL
+    return ZONES_URL
 
 
 def refresh_due():
     # True when it's been a week since zones.json was last checked
+    if not ZONES_URL:
+        return False
     return time.time() - load_settings().get("zones_checked", 0) >= REFRESH_SECONDS
 
 
@@ -325,7 +325,7 @@ def maybe_refresh(force=False):
     # Download a newer zones.json if a week has passed (or force=True), and
     # wait for it. Returns True if the current zone's rule changed. Never
     # raises. From an asyncio task, use refresh() instead.
-    if not force and not refresh_due():
+    if not ZONES_URL or (not force and not refresh_due()):
         return False
     try:
         resp = _requests().get(zones_url())
@@ -346,6 +346,8 @@ async def refresh():
     # it downloads. Returns True if the current zone's rule changed, or None
     # if the download failed. Never raises.
     import net
+    if not ZONES_URL:
+        return False
     try:
         doc = _parse(await net.get(zones_url()))
     except Exception as e:
@@ -359,6 +361,8 @@ def detect():
     # address (CloudFront's geolocation, so a VPN gives the VPN's zone), or
     # None if the lookup fails or names a zone that isn't in zones.json.
     # Waits for the answer; call only while online. Never raises.
+    if not DETECT_URL:
+        return None
     try:
         resp = _requests().get(DETECT_URL, timeout=DETECT_TIMEOUT)
         try:

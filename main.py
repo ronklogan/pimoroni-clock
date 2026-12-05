@@ -4,6 +4,7 @@
 
 import math
 import asyncio
+import alexa
 import sys
 import time
 import machine
@@ -94,24 +95,75 @@ WIDTH, HEIGHT = display.get_bounds()
 CX = WIDTH // 2
 CY = HEIGHT // 2
 
-PENS_BRIGHT = tuple(map(lambda color: display.create_pen_hsv(*color), COLORS))
-PENS_DIMMED = tuple(map(lambda color: display.create_pen_hsv(color[0], color[1], DIMMED_VALUE), COLORS))
-PENS_SHADOW = tuple(map(lambda color: display.create_pen_hsv(color[0], color[1], SHADOW_VALUE), COLORS))
 BLACK_PEN = display.create_pen_hsv(*BLACK_COLOR)
 WHITE_PEN = display.create_pen_hsv(*WHITE_COLOR)
 
 # states
 current_time = (0, 0, 0)
 current_day = 0
-color_index = 0
+color_index = 0             # the COLORS preset that edge swipes step from
 led_color = (COLORS[0][0], COLORS[0][1], 0.0)
 dimmed = False
 
+# Display settings, saved in settings.json under "display". Edge swipes and
+# Alexa (see alexa.py) change them.
+#   color        (hue, saturation): a COLORS preset or any hue from Alexa
+#   power_on     False: Alexa turned the screen off (a touch turns it on)
+#   display_mode "AUTO" dims overnight (is_dim_hour); "BRIGHT" and "DIM" stay
+#   backlight    screen brightness while on, 0-1
+DISPLAY_MODES = ("AUTO", "BRIGHT", "DIM")
+DEFAULT_BACKLIGHT = 0.2
+MIN_BACKLIGHT = 0.02
+color = COLORS[0][:2]
+power_on = True
+display_mode = "AUTO"
+backlight = DEFAULT_BACKLIGHT
+voice = None                # the alexa.Alexa, once the clock starts
+
+def set_color(hue, sat):
+    # pens for the digits, colon and ring, made once per color change
+    global color, pen_bright, pen_dimmed, pen_shadow
+    color = (hue, sat)
+    pen_bright = display.create_pen_hsv(hue, sat, 1.0)
+    pen_dimmed = display.create_pen_hsv(hue, sat, DIMMED_VALUE)
+    pen_shadow = display.create_pen_hsv(hue, sat, SHADOW_VALUE)
+
+def load_display():
+    global power_on, display_mode, backlight
+    saved = timezone.load_settings().get("display", {})
+    try:
+        set_color(float(saved["color"][0]), float(saved["color"][1]))
+    except (KeyError, TypeError, ValueError, IndexError):
+        set_color(*color)
+    power_on = saved.get("power", "ON") != "OFF"
+    if saved.get("mode") in DISPLAY_MODES:
+        display_mode = saved["mode"]
+    if isinstance(saved.get("backlight"), (int, float)):
+        backlight = min(1.0, max(MIN_BACKLIGHT, saved["backlight"]))
+
+def save_display():
+    settings = timezone.load_settings()
+    settings["display"] = {"color": list(color), "power": "ON" if power_on else "OFF",
+                           "mode": display_mode, "backlight": backlight}
+    timezone.save_settings(settings)
+
+def apply_backlight():
+    presto.set_backlight(backlight if power_on else 0)
+
+def display_state():
+    # what the clock shows, in alexa.py's shadow fields
+    return {"power": "ON" if power_on else "OFF",
+            "color": {"hue": round(color[0], 3), "saturation": round(color[1], 3)},
+            "displayMode": display_mode, "backlight": round(backlight, 3)}
+
+load_display()
+presto.set_backlight(backlight)  # on for the setup screens, even if Alexa turned it off
+
 def get_pen():
-    return (PENS_DIMMED if dimmed else PENS_BRIGHT)[color_index]
+    return pen_dimmed if dimmed else pen_bright
 
 def get_shadow_pen():
-    return PENS_SHADOW[color_index]
+    return pen_shadow
 
 def clear_screen():
     display.set_pen(BLACK_PEN)
@@ -137,6 +189,8 @@ async def sync_time():
             raise OSError("No Wi-Fi")
         net.set_rtc(await net.ntp_time())
         next_sync = time.time() + RESYNC_SECONDS
+        if voice:
+            voice.report({"lastSync": alexa.unix_now()})
         if not time_known:
             time_known = True
             first_render = True
@@ -376,7 +430,7 @@ COLON_MIN = 0.2    # dimmest, as a fraction of full brightness
 def draw_colon():
     phase = time.ticks_ms() % BREATH_MS / BREATH_MS
     level = COLON_MIN + (1 - COLON_MIN) * (0.5 + 0.5 * math.cos(2 * math.pi * phase))
-    hue, sat, _ = COLORS[color_index]
+    hue, sat = color
     display.set_pen(BLACK_PEN)
     display.rectangle(*COLON_BOX)
     display.set_pen(display.create_pen_hsv(hue, sat, (DIMMED_VALUE if dimmed else 1.0) * level))
@@ -433,7 +487,7 @@ def draw_ring(p0, p1, pen):
         start += n
 
 def get_ring_pen():
-    hue, sat, _ = COLORS[color_index]
+    hue, sat = color
     return display.create_pen_hsv(hue, sat, (DIMMED_VALUE if dimmed else 1.0) * RING_VALUE)
 
 ring_pos = 0           # px of the ring done (drawn or erased) this minute
@@ -484,10 +538,10 @@ def draw_aux(month, day, weekday):
 
 def adjust_ambient(second):
     global led_color
-    target_value = 0.5 if second % 4 < 2 else 0.0
+    target_value = 0.5 if power_on and second % 4 < 2 else 0.0
     led_color = (
-        COLORS[color_index][0],
-        COLORS[color_index][1],
+        color[0],
+        color[1],
         led_color[2] + (target_value - led_color[2]) * FRAME_MS / 2000,
         )
     for led in range(0, 7):
@@ -738,6 +792,46 @@ def set_time_screen():
 def is_dim_hour(hour):
     return hour < DIM_HOUR_OFF or DIM_HOUR_ON <= hour
 
+def dim_now(hour):
+    if display_mode == "AUTO":
+        return is_dim_hour(hour)
+    return display_mode == "DIM"
+
+def apply_alexa(fields):
+    # Apply desired shadow fields from Alexa (alexa.py). Returns the fields
+    # applied, with their new values; bad or unknown ones are left out.
+    global power_on, display_mode, backlight, first_render, next_sync
+    applied = {}
+    number = (int, float)
+    value = fields.get("power")
+    if value in ("ON", "OFF"):
+        power_on = value == "ON"
+        applied["power"] = value
+    value = fields.get("color")
+    if isinstance(value, dict):
+        # a delta holds only what changed, e.g. just the hue
+        hue, sat = value.get("hue", color[0]), value.get("saturation", color[1])
+        if isinstance(hue, number) and isinstance(sat, number):
+            set_color(hue % 1.0, min(1.0, max(0.0, sat)))
+            applied["color"] = display_state()["color"]
+    value = fields.get("displayMode")
+    if value in DISPLAY_MODES:
+        display_mode = value
+        applied["displayMode"] = value
+    value = fields.get("backlight")
+    if isinstance(value, number):
+        backlight = min(1.0, max(MIN_BACKLIGHT, value))
+        applied["backlight"] = round(backlight, 3)
+    value = fields.get("syncRequest")
+    if isinstance(value, number):
+        next_sync = 0  # the sync task syncs right away
+        applied["syncRequest"] = value
+    if set(applied) - {"syncRequest"}:
+        apply_backlight()
+        save_display()
+        first_render = True  # redraw in the new color / brightness
+    return applied
+
 
 # No network at startup: ask for the time instead of showing a made-up one
 if not time_known:
@@ -770,11 +864,11 @@ async def clock_task():
         if first_render or day != current_day:
             first_render = False
             redraw_all = True
-            dimmed = is_dim_hour(hour)
+            dimmed = dim_now(hour)
         elif hour != shown_hour or minute != shown_minute:
             rolling = True
-            if is_dim_hour(hour) != dimmed:
-                dimmed = is_dim_hour(hour)
+            if dim_now(hour) != dimmed:
+                dimmed = dim_now(hour)
                 redraw_all = True
         current_time = (hour, minute, second)
         current_day = day
@@ -811,7 +905,7 @@ async def clock_task():
 async def touch_task():
     # Touch gestures (see EDGE_ZONE above); each touch fires at most one
     # gesture, as soon as it's recognized
-    global color_index, first_render, tz, next_sync
+    global color_index, first_render, tz, next_sync, power_on
     touch_down = gesture_done = False
     start_x = start_y = 0
     while True:
@@ -822,6 +916,12 @@ async def touch_task():
             touch_down = True
             gesture_done = False
             start_x, start_y = touch.x, touch.y
+            if not power_on:  # Alexa turned the screen off: a touch turns it on
+                power_on = True
+                gesture_done = True  # and does nothing else
+                apply_backlight()
+                save_display()
+                voice.changed({"power": "ON"})
         elif not gesture_done:
             dx = touch.x - start_x
             dy = touch.y - start_y
@@ -840,6 +940,9 @@ async def touch_task():
                 gesture_done = True
                 step = 1 if swiped_left else -1
                 color_index = (color_index + step) % COLOR_COUNT
+                set_color(*COLORS[color_index][:2])
+                save_display()
+                voice.changed({"color": display_state()["color"]})
                 first_render = True
             elif swiped_down:
                 gesture_done = True
@@ -892,8 +995,12 @@ async def keep_running(name, task):
             sys.print_exception(e)
             await asyncio.sleep(5)
 
+voice = alexa.Alexa(display_state, apply_alexa, lambda: online() and time_known)
+apply_backlight()  # setup is over: honor a saved "off"
+
 async def main():
     await asyncio.gather(
+        keep_running("alexa", voice.run),
         keep_running("clock", clock_task),
         keep_running("touch", touch_task),
         keep_running("sync", sync_task),

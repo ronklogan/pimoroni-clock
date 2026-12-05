@@ -1,10 +1,12 @@
 # Moon phase picture for the Presto bedroom clock.
 #
-# moon.ronklogan.com has a picture of the moon for every 6 hours (UTC), as a
+# MOON_URL (config.py) has a picture of the moon for every 6 hours (UTC), as a
 # 128 x 128 raw RGB565 file (2 bytes a pixel, big-endian, top row first, no
-# header) on a black background, the same format as the Presto's screen:
+# header) on a black background, the same format as the Presto's screen, e.g.
 #
 #   https://moon.ronklogan.com/2026/12/02T18.rgb565
+#
+# With MOON_URL = None there's no moon.
 #
 # The clock downloads the one nearest the current time and keeps it in RAM
 # with a dimmed copy for night. A new one is fetched every 6 hours while the
@@ -20,9 +22,10 @@
 import time
 import micropython
 
+import config
 import net
 
-URL = "https://moon.ronklogan.com/{:04d}/{:02d}/{:02d}T{:02d}.rgb565"
+URL = config.MOON_URL       # filled in with year, month, day, hour; None: no moon
 SIZE = 128                  # pixels on each side
 SLOT_SECONDS = 6 * 3600     # one picture per 6 hours
 RETRY_SECONDS = 10 * 60     # after a failed download
@@ -84,7 +87,7 @@ class Moon:
 
     def due(self, utc):
         # True when a newer picture should be downloaded
-        return slot_of(utc) != self.slot and utc >= self.retry_at
+        return bool(URL) and slot_of(utc) != self.slot and utc >= self.retry_at
 
     def visible(self, utc):
         return self.slot is not None and slot_of(utc) - self.slot <= MAX_AGE_SLOTS

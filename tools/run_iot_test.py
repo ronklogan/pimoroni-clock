@@ -7,10 +7,9 @@ clock is connected changes the shadow's desired color from this computer with
 the AWS CLI, then checks the clock reported it back. Prints how long each step
 took. Stops the clock while it runs; restart it afterwards (mpremote reset).
 
-Needs: mpremote, the AWS CLI logged in, and the ronklogan-presto-clock IoT thing,
-policy and certificate (website-infra ClockAlexa stack) with the files in certs/
-(tools/iot_certs.sh fetch; see
-docs/alexa-architecture.md, "Connection test").
+Needs: mpremote, the AWS CLI logged in, and the IoT thing named by IOT_THING in
+config.py, with its policy and certificate, and the files in certs/
+(tools/iot_certs.sh fetch; see docs/alexa-architecture.md, "Connection test").
 """
 
 import json
@@ -20,9 +19,12 @@ import subprocess
 import sys
 import time
 
-REGION = "us-east-1"
-THING = "ronklogan-presto-clock"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import config  # noqa: E402
+
+REGION = os.environ.get("REGION", "us-east-1")
+THING = config.IOT_THING
 DEVICE_FILES = ["device.crt.der", "device.key.der", "AmazonRootCA1.der", "endpoint.txt"]
 
 
@@ -41,6 +43,7 @@ def main():
 
     print("copying certs/ to the Presto")
     subprocess.run(mpremote(port, "mkdir", ":certs"), capture_output=True)  # fine if it exists
+    subprocess.run(mpremote(port, "cp", "config.py", ":config.py"), check=True, capture_output=True)  # iot_test.py reads it
     subprocess.run(mpremote(port, "cp", *["certs/" + f for f in DEVICE_FILES], ":certs/"),
                    check=True, capture_output=True)
 

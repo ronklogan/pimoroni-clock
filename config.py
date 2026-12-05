@@ -1,0 +1,22 @@
+# Where the clock gets its data from, and its AWS IoT identity.
+#
+# The defaults are the original author's servers, which serve this clock.
+# To run your own, change them here. Set a URL to None to turn that feature
+# off: the clock works without any of them.
+
+# zones.json (every time zone and its daylight saving rule), checked about once
+# a week. None: keep using the copy of zones.json on the clock.
+ZONES_URL = "https://www.ronklogan.com/clock/zones.json"
+
+# Answers with the IANA time zone name for the caller's IP address, as plain
+# text, or 204 if it can't tell. Used when the clock joins a network.
+# None: always ask for the time zone on screen.
+DETECT_URL = "https://www.ronklogan.com/clock/timezone"
+
+# A 128 x 128 moon picture for every 6 hours (UTC), raw RGB565 (see moon.py),
+# filled in with year, month, day and hour. None: no moon.
+MOON_URL = "https://moon.ronklogan.com/{:04d}/{:02d}/{:02d}T{:02d}.rgb565"
+
+# Alexa: the AWS IoT thing whose Device Shadow the clock follows, also its MQTT
+# client ID. Only used when certs/ holds a certificate (docs/alexa-architecture.md).
+IOT_THING = "ronklogan-presto-clock"

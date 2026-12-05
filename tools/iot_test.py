@@ -2,7 +2,7 @@
 # from a computer by tools/run_iot_test.py, which explains the setup.
 #
 # Connects to AWS IoT Core over MQTT/TLS with the clock's X.509 certificate,
-# reads the ronklogan-presto-clock Device Shadow, then waits for one change to the
+# reads its Device Shadow (IOT_THING in config.py), then waits for one change to the
 # shadow's desired state (made from the computer), "applies" it, and reports
 # it back. Prints timestamped progress; the driver watches for the
 # READY / DELTA / REPORTED / DONE / FAIL lines.
@@ -18,7 +18,9 @@ import time
 import network
 from umqtt.simple import MQTTClient
 
-THING = "ronklogan-presto-clock"
+import config
+
+THING = config.IOT_THING
 SHADOW = "$aws/things/" + THING + "/shadow/"
 WAIT_FOR_DELTA_MS = 90_000
 

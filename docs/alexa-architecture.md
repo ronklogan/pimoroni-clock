@@ -5,7 +5,9 @@ Design notes for adding voice control to the bedroom clock. Two approaches are c
 1. **Custom Alexa skill on AWS** (primary plan — learning project)
 2. **Home Assistant on a Raspberry Pi** (alternative)
 
-Status: Option 1 is the plan. Phase 1 (the clock talking to AWS IoT Core) is proven by a connection test; nothing else is built yet. Updated 2026-12-04 for the current clock (asyncio tasks, edge-swipe colors) and for building the AWS side in the [website-infra](https://github.com/ronklogan/website-infra) CDK repo.
+Status: Option 1 is built and working. The clock follows its Device Shadow (`alexa.py`, `mqtt.py`). The AWS side (IoT thing, Lambda, skill) is a CDK stack in the author's infrastructure repo, which isn't public; *Setting up the skill* lists what to build in your own accounts. Updated 2026-12-04.
+
+Below, `<thing>` is the IoT thing's name, `IOT_THING` in `config.py`.
 
 ---
 
@@ -85,50 +87,50 @@ Alexa has two kinds of skills, and they handle commands differently.
 |---|---|---|
 | **Alexa Developer Console** | Defines the Smart Home skill | Leave it in *development* mode; it works on your own account without publishing |
 | **Login with Amazon (LWA)** | Account linking (required for Smart Home skills) | Create a security profile; single user, so no user database needed |
-| **AWS Lambda** | Receives Alexa directives, updates the shadow, returns responses | Must be in **us-east-1** for North America; add the Alexa Smart Home trigger with **skill ID verification**. TypeScript, built like the website's other Lambdas |
-| **AWS IoT Core** (us-east-1) | Device identity, MQTT broker, Device Shadow | One Thing, one certificate, one locked-down policy, all named `ronklogan-presto-clock` and owned by website-infra |
+| **AWS Lambda** | Receives Alexa directives, updates the shadow, returns responses | Must be in **us-east-1** for North America; add the Alexa Smart Home trigger with **skill ID verification**. TypeScript |
+| **AWS IoT Core** (us-east-1) | Device identity, MQTT broker, Device Shadow | One Thing, one certificate, one locked-down policy, all named `<thing>` |
 | **Device Shadow** | Stores *desired* (from Alexa) and *reported* (from clock) state | Clock gets changes even if it was offline when the command was sent |
-| **Presto** | Subscribes to shadow delta, applies changes, reports state | An `alexa` asyncio task beside the clock's others; `umqtt.simple` (built into the Presto firmware) over `ssl` |
-| **website-infra** | Infrastructure as code for all of the AWS side | A new `ClockAlexa` stack in us-east-1 |
+| **Presto** | Subscribes to shadow delta, applies changes, reports state | An `alexa` asyncio task beside the clock's others (`alexa.py`), with its own asyncio MQTT client (`mqtt.py`) over `ssl` |
+| **CDK** | Infrastructure as code for all of the AWS side | One stack in us-east-1 |
 
 ### Shadow document
 
 ```json
 {
   "state": {
-    "desired": {
-      "power": "ON",
-      "color": { "hue": 0.66, "saturation": 1.0 },
-      "displayMode": "AUTO",
-      "backlight": 0.2,
-      "syncRequest": 17
-    },
+    "desired": { "color": { "hue": 0.66, "saturation": 1.0 } },
     "reported": {
       "power": "ON",
-      "color": { "hue": 0.66, "saturation": 1.0 },
+      "color": { "hue": 0.125, "saturation": 1.0 },
       "displayMode": "AUTO",
-      "dimmedNow": true,
       "backlight": 0.2,
-      "syncRequest": 17,
-      "lastSync": 1796100000
+      "syncRequest": 1796433870,
+      "lastSync": 1796433888,
+      "seen": 1796433865
     }
   }
 }
 ```
 
-- `displayMode`: `AUTO` keeps the existing 21:00–05:00 schedule; `BRIGHT` and `DIM` override it.
-- `syncRequest`: a counter. Lambda increments it. When the clock sees a new value it sets `next_sync = 0`, so its `sync` task runs an NTP sync right away, and reports `lastSync` afterwards.
-- Hue is stored 0–1 to match the HSV pens in `main.py` (Alexa sends 0–360°; Lambda divides by 360).
-- The first `get` on a new thing answers 404 ("No shadow exists"); the clock then reports its current state, which creates the shadow.
+- `power`: `OFF` sets the backlight to 0. A touch turns the screen back on (and does nothing else), and the clock reports `ON`.
+- `displayMode`: `AUTO` keeps the 21:00–05:00 dimming; `BRIGHT` and `DIM` override it until set back to `AUTO`.
+- `backlight`: 0–1 (Alexa's brightness percentage / 100); the clock keeps it at 0.02 or more.
+- `color`: hue and saturation 0–1, to match the HSV pens in `main.py` (Alexa sends hue in degrees). Edge swipes still step through the four presets and report the new color.
+- `syncRequest`: a new value (the Lambda uses the current Unix time) makes the clock sync with NTP now; it reports `lastSync` after every good sync.
+- `seen`: refreshed every 5 minutes. The Lambda treats the clock as offline once it's 15 minutes old.
+- **Desired holds only changes on their way.** Whenever the clock applies or reports a field, it also sets that field's desired value to null. A desired value equal to the reported one makes no delta and stays, harmlessly.
+- **Deltas hold only what changed:** a new hue arrives as `{"color": {"hue": 0.66}}`, so the clock merges it with its current color.
+- The clock saves power, color, display mode and backlight in `settings.json`, so they survive a restart. After a restart the screen is on for the setup screens, then a saved "off" applies.
+- The first `get` on a new thing answers 404; the clock's first report creates the shadow.
 
 ### MQTT topics used by the clock
 
 | Topic | Direction | Purpose |
 |---|---|---|
-| `$aws/things/ronklogan-presto-clock/shadow/get` | clock → AWS | Ask for full state on boot |
-| `$aws/things/ronklogan-presto-clock/shadow/get/accepted` | AWS → clock | Full shadow reply |
-| `$aws/things/ronklogan-presto-clock/shadow/update/delta` | AWS → clock | Only the fields where desired ≠ reported |
-| `$aws/things/ronklogan-presto-clock/shadow/update` | clock → AWS | Publish `reported` state |
+| `$aws/things/<thing>/shadow/get` | clock → AWS | Ask for full state on boot |
+| `$aws/things/<thing>/shadow/get/accepted` | AWS → clock | Full shadow reply |
+| `$aws/things/<thing>/shadow/update/delta` | AWS → clock | Only the fields where desired ≠ reported |
+| `$aws/things/<thing>/shadow/update` | clock → AWS | Publish `reported` state |
 
 ### Alexa discovery: endpoints and capabilities
 
@@ -164,49 +166,35 @@ Example ModeController capability in the discovery response:
 }
 ```
 
-### Lambda handler outline
+### The Lambda
 
-TypeScript in website-infra, `lambda/alexa/smartHome/index.ts`, with a vitest test beside it, bundled by esbuild like the other functions (`lib/bundle-lambda.ts`; nodejs26.x, arm64). It uses `@aws-sdk/client-iot-data-plane` (`UpdateThingShadow`, `GetThingShadow`), which the Lambda runtime provides.
+TypeScript (in the author's infrastructure repo), with 12 vitest tests beside it, bundled by esbuild (nodejs26.x, arm64). It uses `@aws-sdk/client-iot-data-plane`, which the Lambda runtime provides.
 
-```
-handler(event):
-    const { namespace, name } = event.directive.header
-    Alexa.Discovery            -> discovery response (the two endpoints above)
-    Alexa.Authorization        -> AcceptGrant response (needed for proactive reporting later)
-    Alexa / ReportState        -> state report from the shadow's reported state
-    Alexa.PowerController      -> desired.power = ON | OFF
-    Alexa.ColorController      -> desired.color = { hue: h / 360, saturation: s }
-    Alexa.BrightnessController -> desired.backlight = pct / 100
-    Alexa.ModeController       -> desired.displayMode = AUTO | BRIGHT | DIM
-    Alexa.SceneController      -> desired.syncRequest = current + 1
-    -> response with the new property values
-```
+| Directive | What it does |
+|---|---|
+| `Alexa.Discovery` / `Discover` | The two endpoints above |
+| `Alexa.Authorization` / `AcceptGrant` | Accepts (needed to enable the skill) |
+| `Alexa` / `ReportState` | The clock's reported state |
+| `Alexa.PowerController` | `desired.power` = `ON` / `OFF` |
+| `Alexa.BrightnessController` (set, adjust) | `desired.backlight` = percent / 100, and `power` = `ON` |
+| `Alexa.ColorController` / `SetColor` | `desired.color` = hue / 360, saturation |
+| `Alexa.ModeController` / `SetMode` (`Clock.DisplayMode`) | `desired.displayMode` |
+| `Alexa.SceneController` / `Activate` (Clock Sync) | `desired.syncRequest` = now |
 
-The role needs only `iot:UpdateThingShadow` and `iot:GetThingShadow` on the one Thing's ARN, plus its own log group.
+- It answers straight away with the new values; the clock applies them within a couple of seconds.
+- If the clock's `seen` is more than 15 minutes old (or it has never connected), it answers `ENDPOINT_UNREACHABLE`, so Alexa says the clock isn't responding, and writes nothing. A command never turns up hours later.
+- The account-linking token isn't checked: the skill stays in development, private to your developer account, and only that skill may invoke the function.
+- Its role allows only `iot:GetThingShadow` and `iot:UpdateThingShadow` on the one thing, plus its own log group.
 
-### AWS resources (website-infra `ClockAlexa` stack, us-east-1)
+### AWS resources (one CDK stack, us-east-1)
 
-- **IoT Thing** `ronklogan-presto-clock`, **policy** `ronklogan-presto-clock`, and the **certificate** and its two attachments. The stack creates them (`lib/clock-alexa-stack.ts`, with a test). The certificate is signed from `iot/ronklogan-presto-clock.csr`, a certificate request made by `tools/iot_certs.sh csr`, so its private key only ever exists on the Mac and the Presto.
-- **Lambda** `alexa-smart-home`, its role and log group (30 days), and the permission for the Alexa Smart Home trigger with the skill ID.
-- The IoT data endpoint is per account and region: `aws iot describe-endpoint --endpoint-type iot:Data-ATS --region us-east-1`.
-- Not in CloudFormation: the Alexa skill and the Login with Amazon security profile (developer console).
+- **IoT Thing** `<thing>`, **policy** `<thing>`, and the **certificate** and its two attachments. The certificate is signed from a certificate request made by `tools/iot_certs.sh csr`, so its private key only ever exists on the computer and the Presto.
+- **Lambda** `alexa-smart-home`, its role and log group (30 days).
+- **The skill** (`Alexa::ASK::Skill`), pointing at the Lambda; the permission that lets only it invoke the Lambda; and its **account linking**, set by a custom resource through the Alexa skill management API.
+- The IoT data endpoint is per account and region: `aws iot describe-endpoint --endpoint-type iot:Data-ATS --region us-east-1`. The Lambda needs it; `tools/iot_certs.sh fetch` saves it for the clock.
+- Not in CloudFormation: the Login with Amazon security profile (developer console), a one-time Login with Amazon sign-in that CloudFormation manages the skill with (kept in Secrets Manager), and enabling the skill in the Alexa app.
 
-### Clock-side changes (MicroPython)
-
-The clock runs as asyncio tasks (`clock`, `touch`, `sync`, `zones`, `moon`; see `main.py`). Alexa control adds one more:
-
-1. **Files on flash**, in `certs/` (kept out of git by `.gitignore`): `device.crt.der`, `device.key.der`, `AmazonRootCA1.der` and `endpoint.txt`. DER loads directly into MicroPython's `ssl`; `tools/run_iot_test.py` copies them over.
-2. **Connect:** `ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)` with `verify_mode = CERT_REQUIRED`, `load_verify_locations(cadata=<root CA>)` and `load_cert_chain(<cert>, <key>)`; then an MQTT client with client ID `ronklogan-presto-clock` on port 8883, keepalive 60 s. The connection test used the firmware's `umqtt.simple`, whose sockets block: connecting took about 1 s, which would freeze the clock face for that second. The clock should instead use a small asyncio MQTT client over `asyncio.open_connection(..., ssl=context)`, like `net.py`, so it waits for the network without blocking. Only the DNS lookup and the TLS handshake's math still block; time those before deciding anything else. Reconnect with backoff when the connection drops.
-3. **`alexa_task`:** after connecting, subscribe to `update/delta` and `get/accepted` (and `get/rejected` for the first boot), publish to `get`, and apply the state. Then loop: `client.check_msg()` (doesn't wait when nothing has arrived), a `client.ping()` within the keepalive, and `await asyncio.sleep_ms(100)` so the other tasks run. Skip all of it while Wi-Fi is down (`online()`), as the other tasks do. Run it under `keep_running` like the others.
-4. **Apply changes:**
-   - `color` → any hue, not just the four `COLORS` presets: build the bright, dimmed and shadow pens (and the LED color) for that hue. Edge swipes still step through the presets.
-   - `displayMode` → `AUTO` uses `is_dim_hour()` (21:00–05:00); `BRIGHT` and `DIM` set `dimmed` regardless.
-   - `power` / `backlight` → `presto.set_backlight()` (0 for off; it's 0.2 today).
-   - `syncRequest` changed → `next_sync = 0`.
-   - Set `first_render = True` so the face redraws.
-5. **Report** the new state to `shadow/update` after applying a change, and after an edge swipe changes the color.
-6. **Remember** the color and display mode in `settings.json`, so they survive a restart without the network.
-7. **Pauses:** the Wi-Fi and time zone screens block every task while they're up. MQTT keepalive is 60 s, so after a long stay in a setup screen, expect to reconnect.
+Tested on 2026-12-04 by changing each desired field from the Mac with the AWS CLI. Color (including a hue-only delta), display mode, backlight, power off and on, sync, and an unknown field (cleared) each took about 1.7 s, most of it the CLI starting up.
 
 ### Connection test (phase 1)
 
@@ -226,23 +214,25 @@ It copies `certs/` to the Presto, connects to IoT Core, reads the shadow, waits 
 | Mac changes `desired` → clock receives the delta | 0.84 s, including the AWS CLI's own start-up |
 | Clock reports the state; shadow `desired` = `reported` | PASS |
 
-Setting up the files (the AWS resources come from website-infra's `ClockAlexa` stack):
+Setting up the files:
 
 ```
-tools/iot_certs.sh csr      # new P-256 key in certs/, request in website-infra/iot/ (then deploy ClockAlexa)
+tools/iot_certs.sh csr      # new P-256 key in certs/, and a certificate request; have AWS IoT sign it
 tools/iot_certs.sh fetch    # signed certificate, Amazon Root CA 1 (from the macOS keychain) and endpoint into certs/
 ```
+
+The script's header lists its settings (where the request goes, the certificate ID, the region).
 
 The policy allows only:
 
 | Action | Resource |
 |---|---|
-| `iot:Connect` | `client/ronklogan-presto-clock` |
-| `iot:Publish`, `iot:Receive` | `topic/$aws/things/ronklogan-presto-clock/shadow/*` |
-| `iot:Subscribe` | `topicfilter/$aws/things/ronklogan-presto-clock/shadow/*` |
+| `iot:Connect` | `client/<thing>` |
+| `iot:Publish`, `iot:Receive` | `topic/$aws/things/<thing>/shadow/*` |
+| `iot:Subscribe` | `topicfilter/$aws/things/<thing>/shadow/*` |
 
 ### Security checklist
-- [x] IoT policy limited to `iot:Connect` for client ID `ronklogan-presto-clock` and publish/subscribe/receive on that Thing's shadow topics only
+- [x] IoT policy limited to `iot:Connect` for client ID `<thing>` and publish/subscribe/receive on that Thing's shadow topics only
 - [x] Private key never committed (`certs/` in `.gitignore`), and generated locally rather than by AWS
 - [x] Clock checks IoT Core's server certificate (`CERT_REQUIRED` against Amazon Root CA 1)
 - [ ] Lambda trigger restricted to the skill ID
@@ -259,12 +249,35 @@ The policy allows only:
 
 | Phase | Work | Done when |
 |---|---|---|
-| 1 ✅ | IoT Thing, certificate, policy (website-infra `ClockAlexa`); connect the Presto; change the shadow from the Mac | `tools/run_iot_test.py` passes |
-| 1b | `alexa_task` in `main.py`: apply color, display mode, backlight and sync; report state | `aws iot-data update-thing-shadow` turns the clock blue |
-| 2 | `ClockAlexa` stack: Lambda handling Discovery, Power, Color, Mode, Brightness, Scene, ReportState, with vitest tests on sample directives | Tests pass; a test event in the Lambda console changes the shadow |
-| 3 | Alexa Smart Home skill + LWA account linking; enable in the Alexa app; discover devices | "Alexa, set the bedroom clock to blue" works |
-| 4 (optional) | Proactive state reporting: IoT Rule on `reported` changes → Lambda → Alexa Event Gateway (`ChangeReport`) | Alexa app tile updates when the screen is tapped |
+| 1 ✅ | IoT thing, certificate, policy (CDK); connect the Presto; change the shadow from the Mac | `tools/run_iot_test.py` passes |
+| 1b ✅ | `alexa.py` and `mqtt.py`: apply color, display mode, power, backlight and sync; report state | Every field round-trips from the AWS CLI |
+| 2 ✅ | Lambda for Discovery, Power, Brightness, Color, Mode, Scene, ReportState | 12 vitest tests pass |
+| 3 ✅ | The skill and its account linking (CDK), then the one-time console steps (below) | "Alexa, set the bedroom clock to blue" works |
+| 4 (optional) | Proactive state reporting: IoT Rule on `reported` changes → Lambda → Alexa Event Gateway (`ChangeReport`) | The Alexa app's tile updates after a swipe |
 | 5 (optional) | Custom skill "bedroom clock" for free-form commands | |
+
+### Setting up the skill
+
+The author builds all of this with one CDK stack, plus a runbook for the steps no API covers. Both are in a private repo, so here is what to build in your own AWS and Amazon developer accounts, in this order. Use the same Amazon account as your Echo, and us-east-1 (North America).
+
+1. **The clock's identity in AWS IoT Core.** Pick a thing name and put it in `IOT_THING` in `config.py`. Create the thing, and a policy that allows only what's in the table under *Connection test*. Run `tools/iot_certs.sh csr`, sign the request with `aws iot create-certificate-from-csr --set-as-active`, attach the policy and the thing to the certificate, then run `CERT_ID=<id> tools/iot_certs.sh fetch` and `python3 tools/run_iot_test.py` (copy `alexa.py`, `mqtt.py`, `config.py` and `certs/` to the clock too).
+2. **The Lambda** (us-east-1): a Smart Home handler that does what *The Lambda* above describes. Its role may only get and update the thing's shadow. It needs the IoT data endpoint.
+3. **A Login with Amazon security profile** ([console](https://developer.amazon.com/loginwithamazon/console/site/lwa/overview.html)). Note its client ID and secret.
+4. **The skill**: type Smart Home, left in development. Either create it in the [Alexa developer console](https://developer.amazon.com/alexa/console/ask), or with CloudFormation's `Alexa::ASK::Skill`, which acts as your developer account through a Login with Amazon refresh token (scopes `alexa::ask:skills:readwrite alexa::ask:models:readwrite`).
+5. **Let the skill invoke the Lambda**, before giving the skill its endpoint: a Lambda permission for principal `alexa-connectedhome.amazon.com` with the skill's ID as the event source token. Alexa refuses an endpoint it can't invoke, so with CloudFormation, create the skill without an endpoint first, then add the permission and the endpoint once its ID is known.
+6. **Point the skill at the Lambda** (its ARN as the Smart Home default endpoint).
+7. **Account linking**, which a Smart Home skill must have: auth code grant, authorization URI `https://www.amazon.com/ap/oa`, access token URI `https://api.amazon.com/auth/o2/token`, the security profile's client ID and secret, HTTP Basic, scope `profile:user_id`. The skill management API sets it with a PUT to `/v1/skills/{skillId}/stages/development/accountLinkingClient`. Then add the skill's Alexa redirect URLs (`https://pitangui.amazon.com/api/skill/link/<vendor ID>`, and the same on `layla.amazon.com` and `alexa.amazon.co.jp`) to the security profile's Allowed Return URLs.
+8. **In the Alexa app**: *More* → *Skills & Games* → *Your Skills* → *Dev* → your skill → *Enable to Use*, sign in, then discover devices. "Bedroom Clock" (a light) and "Clock Sync" (a scene) appear.
+
+Nothing is published: a skill in development works on its developer's own Echo devices. Once it's enabled:
+
+- "Alexa, set the bedroom clock to blue"
+- "Alexa, turn off the bedroom clock" (touch the screen to turn it back on)
+- "Alexa, set the bedroom clock to 50 percent"
+- "Alexa, set the bedroom clock display to dim" / "…to auto"
+- "Alexa, turn on clock sync"
+
+If something doesn't work, the Lambda logs every directive to `/aws/lambda/alexa-smart-home` in us-east-1, and the clock prints `alexa:` lines over USB.
 
 ---
 
@@ -310,6 +323,6 @@ The policy allows only:
 ---
 
 ## Open questions
-- Keep the four preset colors for edge swipes, or allow any hue from Alexa? (Plan: any hue from Alexa; swipes still step through the presets.)
-- Should "Bright"/"Dim" overrides expire at the next scheduled change, or stay until set back to Auto?
+- ~~Keep the four preset colors for edge swipes, or allow any hue from Alexa?~~ Any hue from Alexa; swipes still step through the presets.
+- Should "Bright"/"Dim" overrides expire at the next scheduled change? For now they stay until set back to Auto.
 - ~~Does Presto MicroPython TLS handle the AWS cert chain within memory alongside the display buffers?~~ Yes: the connection test ran with 8 MB free and a 1 s handshake. Still to check: memory with the clock face, moon picture and MQTT all running together.
