@@ -50,6 +50,16 @@ def save_credentials(ssid, password):
         json.dump({"ssid": ssid, "password": password}, f)
 
 
+def _wait_until(condition, timeout_ms):
+    # True as soon as condition() is true, False if it isn't within timeout_ms
+    deadline = time.ticks_add(time.ticks_ms(), timeout_ms)
+    while not condition():
+        if time.ticks_diff(deadline, time.ticks_ms()) <= 0:
+            return False
+        time.sleep_ms(10)
+    return True
+
+
 def connect(ssid=None, password=None, timeout=CONNECT_TIMEOUT):
     # Connect to ssid, or to the saved network if none is given.
     global last_error
@@ -61,8 +71,12 @@ def connect(ssid=None, password=None, timeout=CONNECT_TIMEOUT):
 
     wlan = network.WLAN(network.STA_IF)
     wlan.active(True)
-    if wlan.isconnected():
+    if wlan.isconnected():  # e.g. still connected after a soft reset
+        if wlan.config("ssid") == ssid and not _wait_until(lambda: not wlan.isconnected(), 500):
+            last_error = ""
+            return True  # already on that network: dropping and rejoining can fail
         wlan.disconnect()
+        _wait_until(lambda: not wlan.isconnected(), 2000)
     if password:
         wlan.connect(ssid, password)
     else:
@@ -71,7 +85,10 @@ def connect(ssid=None, password=None, timeout=CONNECT_TIMEOUT):
     wrong_password = getattr(network, "STAT_WRONG_PASSWORD", None)
     deadline = time.ticks_add(time.ticks_ms(), timeout * 1000)
     while time.ticks_diff(deadline, time.ticks_ms()) > 0:
-        if wlan.isconnected():
+        # Right after a reconnect the chip can briefly report the old link as
+        # still up, and then drop it (a real join takes about 3 s), so only
+        # trust a connection that's still there half a second later
+        if wlan.isconnected() and not _wait_until(lambda: not wlan.isconnected(), 500):
             last_error = ""
             return True
         if wrong_password is not None and wlan.status() == wrong_password:
