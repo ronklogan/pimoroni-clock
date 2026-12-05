@@ -19,9 +19,15 @@ Copy `secrets.example.py` to `secrets.py` and add the Wi-Fi network name and pas
 
 Tapping does nothing, so a sleepy bump won't change anything.
 
+## Starting up
+
+The first time it starts, the clock opens the Wi-Fi screen. Once it's on a network, it sets the time and looks up its time zone from its IP address (`https://www.ronklogan.com/clock/timezone`, served by the website-infra repo; a VPN gives the VPN's zone). The clock uses that zone straight away; swipe up to change it. If the lookup fails, or you cancel the Wi-Fi screen, you must pick a zone (Cancel is grayed out). Without Wi-Fi, you then set the date and time by hand.
+
+After that, if the saved network can't be reached at startup, the Wi-Fi screen opens with a Retry button. Cancel it and the clock asks for the time zone (Cancel keeps the current one) and then the date and time. Join a different network and the clock looks up its time zone again; only if it differs from the saved one does the time zone screen open, on the saved zone.
+
 ## Wi-Fi
 
-Swipe down from the top: pick a network, type the password and tap Join. The network is saved on the Presto in `wifi.json`, which takes priority over `secrets.py`. If the clock can't connect at startup, it opens the same screen automatically.
+Swipe down from the top: pick a network, type the password and tap Join. The network is saved on the Presto in `wifi.json`, which takes priority over `secrets.py`. If the clock can't connect at startup, it opens the same screen automatically, with a Retry button for the saved network.
 
 ## Time zone
 
@@ -39,4 +45,4 @@ Until a zone is picked on screen, the clock uses `TIMEZONE_OFFSET` (standard/win
 python3 -m unittest discover tests
 ```
 
-Compares `timezone.py` with Python's own time zone library for every zone through 2035.
+Compares `timezone.py` with Python's own time zone library for every zone through 2035, and checks the time zone lookup's handling of the server's answers.

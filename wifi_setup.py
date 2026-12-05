@@ -9,7 +9,8 @@
 #   wifi_setup.connect()        # connect with the saved network, True/False
 #   wifi_setup.check()          # non-blocking: True if connected, else keeps
 #                               # retrying the saved network in the background
-#   wifi_setup.run(presto)      # open the setup screens, True if it connected
+#   wifi_setup.run(presto)      # open the setup screens, True if it connected,
+#                               # False if canceled
 
 import time
 import json
@@ -167,8 +168,9 @@ class _UI(Screen):
 
     # --- screens -----------------------------------------------------------
 
-    def pick_network(self, networks, message):
-        # Returns (name, secured), "rescan", or None to cancel.
+    def pick_network(self, networks, message, retry=False):
+        # Returns (name, secured), "rescan", "retry", or None to cancel.
+        # retry: add a Retry button that tries the saved network again.
         page = 0
         pages = max(1, (len(networks) + ROWS_PER_PAGE - 1) // ROWS_PER_PAGE)
         saved = load_credentials()[0]
@@ -203,10 +205,13 @@ class _UI(Screen):
                 self.button(">", self.w - 80, y, 80, BAR_H, self.KEY if page < pages - 1 else self.ROW)
                 buttons.append((0, y, 80, BAR_H, ("prev",)))
                 buttons.append((self.w - 80, y, 80, BAR_H, ("next",)))
-            self.button("Cancel", 80, y, 160, BAR_H, self.KEY)
-            self.button("Rescan", 240, y, 160, BAR_H, self.KEY)
-            buttons.append((80, y, 160, BAR_H, ("cancel",)))
-            buttons.append((240, y, 160, BAR_H, ("rescan",)))
+            # Cancel, [Retry,] Rescan share the space between < and >
+            bar = [("Cancel", "cancel")] + ([("Retry", "retry")] if retry else []) + [("Rescan", "rescan")]
+            bw = (self.w - 160) // len(bar)
+            scale = 3 if all(self.width(label, 3) <= bw - 16 for label, _ in bar) else 2
+            for i, (label, kind) in enumerate(bar):
+                self.button(label, 80 + i * bw, y, bw, BAR_H, self.KEY, scale)
+                buttons.append((80 + i * bw, y, bw, BAR_H, (kind,)))
             self.presto.update()
 
             tap = self.wait_tap()
@@ -220,8 +225,8 @@ class _UI(Screen):
                 return action[1], action[2]
             if kind == "cancel":
                 return None
-            if kind == "rescan":
-                return "rescan"
+            if kind in ("rescan", "retry"):
+                return kind
             if kind == "prev" and page > 0:
                 page -= 1
             elif kind == "next" and page < pages - 1:
@@ -341,6 +346,7 @@ class _UI(Screen):
                 self.presto.update()
 
     def flow(self, message, watch):
+        saved = load_credentials()[0]
         while True:
             self.status("Scanning...")
             try:
@@ -350,11 +356,19 @@ class _UI(Screen):
             if watch:  # while the list is up, keep trying the saved network
                 self.background = check
             try:
-                choice = self.pick_network(networks, message)
+                choice = self.pick_network(networks, message, retry=watch and bool(saved))
             finally:
                 self.background = None
             message = None
             if choice == "rescan":
+                continue
+            if choice == "retry":  # the saved network, with its saved password
+                self.status("Connecting to", saved)
+                if connect():
+                    self.status("Connected!", saved)
+                    time.sleep(1.5)
+                    return True
+                message = "Not connected: " + last_error
                 continue
             if choice is None:
                 if watch and network.WLAN(network.STA_IF).isconnected():
@@ -381,9 +395,12 @@ class _UI(Screen):
 
 
 def run(presto, message=None, watch=False):
-    # Show the Wi-Fi setup screens. Returns True if a network was joined.
+    # Show the Wi-Fi setup screens. Returns True if a network was joined,
+    # False if they were canceled (or closed after 5 idle minutes).
     # watch=True: while the network list is up, keep retrying the saved
-    # network, and close the screens if it connects.
+    # network, and close the screens if it connects; a Retry button tries it
+    # again at once. Compare load_credentials() before and after to tell
+    # whether a different network was joined.
     # The caller should redraw its own screen afterwards.
     ui = _UI(presto)
     ui.wait_release()  # the finger that opened us may still be down

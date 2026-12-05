@@ -14,12 +14,16 @@
 #   tz = timezone.load()              # current zone from settings.json
 #   offset = tz.utc_offset(utc_now)   # seconds to add to UTC
 #   timezone.maybe_refresh()          # call while online; cheap when not due
+#   timezone.detect()                 # zone name guessed from our IP, or None
 #   await timezone.refresh()          # the same from an asyncio task
 
 import json
 import time
 
 ZONES_URL = "https://www.ronklogan.com/clock/zones.json"
+# Returns the caller's IANA zone name as plain text, or 204 if it can't tell
+DETECT_URL = "https://www.ronklogan.com/clock/timezone"
+DETECT_TIMEOUT = 10  # seconds
 ZONES_FILE = "zones.json"
 SETTINGS_FILE = "settings.json"
 REFRESH_SECONDS = 7 * 24 * 3600
@@ -309,6 +313,14 @@ def _apply(doc):
     return changed
 
 
+def _requests():
+    try:
+        import requests
+    except ImportError:
+        import urequests as requests
+    return requests
+
+
 def maybe_refresh(force=False):
     # Download a newer zones.json if a week has passed (or force=True), and
     # wait for it. Returns True if the current zone's rule changed. Never
@@ -316,11 +328,7 @@ def maybe_refresh(force=False):
     if not force and not refresh_due():
         return False
     try:
-        try:
-            import requests
-        except ImportError:
-            import urequests as requests
-        resp = requests.get(zones_url())
+        resp = _requests().get(zones_url())
         try:
             if resp.status_code != 200:
                 raise OSError("HTTP " + str(resp.status_code))
@@ -344,3 +352,21 @@ async def refresh():
         print("zones.json refresh failed:", e)
         return None
     return _apply(doc)
+
+
+def detect():
+    # Best guess at where the clock is: the IANA zone name for its public IP
+    # address (CloudFront's geolocation, so a VPN gives the VPN's zone), or
+    # None if the lookup fails or names a zone that isn't in zones.json.
+    # Waits for the answer; call only while online. Never raises.
+    try:
+        resp = _requests().get(DETECT_URL, timeout=DETECT_TIMEOUT)
+        try:
+            name = resp.text.strip() if resp.status_code == 200 else ""  # 204: no idea
+        finally:
+            resp.close()
+    except Exception as e:
+        print("time zone lookup failed:", e)
+        return None
+    doc = load_zones()
+    return name if doc and name in doc["zones"] else None

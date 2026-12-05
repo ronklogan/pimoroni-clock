@@ -146,10 +146,23 @@ async def sync_time():
         next_sync = time.time() + RETRY_SECONDS
         return False
 
-# First-time setup starts with the time zone, which can't be skipped
-if not timezone.has_zone():
-    tz_picker.run(presto, required=True)
-    tz = timezone.load()
+# Startup. Wi-Fi comes first: once the clock is online it can set the time
+# and look up its time zone from its IP address (timezone.detect()).
+#   First run (no time zone saved yet):
+#     online:  the looked-up zone is used, with no time zone screen (swipe
+#              up to change it). If the lookup fails, a zone must be picked
+#              (Cancel is disabled).
+#     offline: Wi-Fi was canceled. A zone must be picked, then the date and
+#              time are set by hand (set_time_screen, further down).
+#   Set up before, but the saved network can't be reached: the Wi-Fi screen,
+#   with a Retry button.
+#     canceled:          the picker (Cancel keeps the saved zone), then the
+#                        date and time.
+#     another network:   look the zone up, and open the picker (on the saved
+#                        zone) only if the clock seems to have moved.
+#     the saved network: straight to the clock.
+first_run = not timezone.has_zone()
+saved_ssid = wifi_setup.load_credentials()[0]
 
 # Clear the screen and set a message before the network call is made
 show_message("Connecting...")
@@ -158,13 +171,32 @@ if not wifi_setup.connect():
     # no saved network, or it's out of range / the password changed:
     # let the user pick a network on screen
     # (meanwhile it keeps trying the saved network, and closes if that works)
-    wifi_setup.run(presto, "Not connected: " + wifi_setup.last_error, watch=True)
+    if saved_ssid:
+        wifi_setup.run(presto, "Not connected: " + wifi_setup.last_error, watch=True)
+    else:
+        # Nothing saved. A soft reset (e.g. from mpremote) leaves the Wi-Fi
+        # chip on the last network; drop it, so the clock doesn't carry on
+        # with a network it no longer knows
+        network.WLAN(network.STA_IF).disconnect()
+        wifi_setup.run(presto, "Pick a network to set the time")
 
 if online():
     show_message("Getting time...")
     asyncio.run(sync_time())
+    if first_run or wifi_setup.load_credentials()[0] != saved_ssid:
+        show_message("Finding time zone...")
+        timezone.maybe_refresh()  # first run: get the newest zone list first
+        detected = timezone.detect()
+        if first_run and detected:
+            timezone.set_zone(detected, timezone.load_zones()["zones"][detected])
+        elif first_run:
+            tz_picker.run(presto, required=True)
+        elif detected and detected != timezone.load().zone:
+            tz_picker.run(presto, show_time=time_known)
 else:
     next_sync = 0  # no Wi-Fi yet: sync as soon as the saved network is back
+    tz_picker.run(presto, required=first_run, show_time=False)
+tz = timezone.load()
 
 def sync_due():
     # True when a time sync is due and the network is up. Doesn't block:
