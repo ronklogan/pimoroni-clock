@@ -3,6 +3,7 @@
 # DESC Bedroom clock
 
 import math
+from array import array
 import asyncio
 import alexa
 import sys
@@ -614,6 +615,12 @@ def draw_colon():
     display.set_pen(display.create_pen_hsv(hue, sat, (DIMMED_VALUE if dimmed else 1.0) * level))
     vector.text(COLON_TEXT, COLON_X, COLON_BASELINE)
 
+RING_SHADES = 16  # a corner pixel's coverage, 0 (none) to 16 (all), sets its shade
+# The screen shows a pen at half value as much darker than half as bright, so
+# shading by coverage alone makes the corners look thinner than the straight
+# runs; raising coverage to 1 / RING_GAMMA evens that out.
+RING_GAMMA = 2.2
+
 # The ring's path, clockwise from 12 o'clock: straight runs along the sides
 # and quarter circles at the corners. Each run is (kind, length, params).
 def _ring_runs():
@@ -623,14 +630,38 @@ def _ring_runs():
     arc = int(math.pi / 2 * rc + 0.5)  # length of each quarter circle
 
     def corner(cx, cy, angle0):
-        # the top-left of the w x w square drawn for each pixel along a
-        # quarter circle, worked out once here rather than on every draw
-        squares = []
-        for i in range(arc):
-            angle = angle0 + (i + 0.5) / arc * math.pi / 2
-            squares.append((int(cx + rc * math.cos(angle) - w / 2),
-                            int(cy + rc * math.sin(angle) - w / 2)))
-        return tuple(squares)
+        # The antialiased pixels of one quarter circle, worked out once here
+        # rather than on every draw, step by step along it (`arc` steps):
+        # (where, coverage, starts). where: each pixel's index in the
+        # framebuffer (16-bit units); coverage (0-RING_SHADES): how many of the
+        # pixel's 4 x 4 sample points lie on the line; starts[i]: where step
+        # i's pixels begin. The corner's center is on a pixel corner, so the
+        # quarter circle meets the straight runs exactly.
+        sx = 1 if math.cos(angle0 + math.pi / 4) > 0 else -1  # which quadrant
+        sy = 1 if math.sin(angle0 + math.pi / 4) > 0 else -1
+        steps = [[] for _ in range(arc)]
+        for py in range(r + 1):
+            for px in range(r + 1):
+                # pixel (px, py) away from the center, into the quadrant
+                covered = 0
+                for j in range(4):
+                    for i in range(4):
+                        dist = math.sqrt(((px + (i + 0.5) / 4) ** 2 + (py + (j + 0.5) / 4) ** 2))
+                        if r - w <= dist <= r:
+                            covered += 1
+                if covered:
+                    x = cx + px if sx > 0 else cx - px - 1
+                    y = cy + py if sy > 0 else cy - py - 1
+                    angle = math.atan2(y + 0.5 - cy, x + 0.5 - cx)
+                    along = (angle - angle0) % (2 * math.pi) / (math.pi / 2)
+                    steps[min(arc - 1, int(along * arc))].append((y * LINE // 2 + x, covered))
+        where, coverage, starts = array("i"), bytearray(), array("i", [0])
+        for step in steps:
+            for at, covered in step:
+                where.append(at)
+                coverage.append(covered)
+            starts.append(len(where))
+        return where, coverage, starts
 
     return (
         ("top", far_x - CX, CX),              # 12 o'clock to the top right
@@ -647,8 +678,8 @@ def _ring_runs():
 RING_RUNS = _ring_runs()
 RING_LENGTH = sum(n for _, n, _ in RING_RUNS)
 
-def draw_run(kind, n, at, s0, s1):
-    # paint pixels s0..s1 along one run
+def draw_run(kind, n, at, s0, s1, pens):
+    # paint pixels s0..s1 along one run (the straight runs in the pen already set)
     a, w = RING_INSET, RING_WIDTH
     if kind == "top":
         display.rectangle(at + s0, a, s1 - s0, w)
@@ -658,23 +689,60 @@ def draw_run(kind, n, at, s0, s1):
         display.rectangle(at - s1, HEIGHT - a - w, s1 - s0, w)
     elif kind == "left":
         display.rectangle(a, at - s1, w, s1 - s0)
-    else:  # a corner: a small square per pixel along the quarter circle
-        for x, y in at[s0:s1]:
-            display.rectangle(x, y, w, w)
+    else:  # a corner: each pixel in a shade for how much the line covers it
+        where, coverage, starts = at
+        _shade(FRAME, where, coverage, pens[1], starts[s0], starts[s1])
 
-def draw_ring(p0, p1, pen):
-    # paint the ring from p0 to p1 px along it, measured from 12 o'clock
+@micropython.viper
+def _shade(frame, where, coverage, shades, i0: int, i1: int):
+    # set framebuffer pixel where[i] to shades[coverage[i]], for i0 <= i < i1
+    f = ptr16(frame)
+    w = ptr32(where)
+    c = ptr8(coverage)
+    s = ptr16(shades)
+    i = i0
+    while i < i1:
+        f[w[i]] = s[c[i]]
+        i += 1
+
+def pen_pixel(pen):
+    # a pen's color as it's stored in the framebuffer (16 bits), found by
+    # drawing it at the top-left corner, outside the ring, which stays black
     display.set_pen(pen)
+    display.pixel(0, 0)
+    value = FRAME[0] | FRAME[1] << 8  # as ptr16 reads it (little-endian)
+    display.set_pen(BLACK_PEN)
+    display.pixel(0, 0)
+    return value
+
+def draw_ring(p0, p1, pens):
+    # paint the ring from p0 to p1 px along it, measured from 12 o'clock;
+    # pens: from get_ring_pens(), or BLACK_PENS to erase
+    display.set_pen(pens[0])
     start = 0
     for kind, n, at in RING_RUNS:
         s0, s1 = max(p0 - start, 0), min(p1 - start, n)
         if s0 < s1:
-            draw_run(kind, n, at, s0, s1)
+            draw_run(kind, n, at, s0, s1, pens)
         start += n
 
-def get_ring_pen():
-    hue, sat = color
-    return display.create_pen_hsv(hue, sat, (DIMMED_VALUE if dimmed else 1.0) * RING_VALUE)
+_ring_pens = {}  # (color, dimmed) -> get_ring_pens()
+
+def get_ring_pens():
+    # (the pen for the straight runs, the corners' shades): one framebuffer
+    # pixel for each coverage, 0 (black) to RING_SHADES (full)
+    key = (color, dimmed)
+    if key not in _ring_pens:
+        hue, sat = color
+        value = (DIMMED_VALUE if dimmed else 1.0) * RING_VALUE
+        shades = array("H", [pen_pixel(display.create_pen_hsv(
+                                 hue, sat, value * (i / RING_SHADES) ** (1 / RING_GAMMA)))
+                             for i in range(RING_SHADES + 1)])
+        _ring_pens.clear()  # only the current color is needed
+        _ring_pens[key] = (display.create_pen_hsv(hue, sat, value), shades)
+    return _ring_pens[key]
+
+BLACK_PENS = (BLACK_PEN, array("H", [pen_pixel(BLACK_PEN)] * (RING_SHADES + 1)))  # erases the ring
 
 ring_pos = 0           # px of the ring done (drawn or erased) this minute
 ring_filling = True    # this minute draws the line; the next erases it
@@ -687,12 +755,12 @@ def update_ring(minute, second, full=False):
     pos = int((second + frac) / 60 * RING_LENGTH)
     filling = minute % 2 == 0
     if full or filling != ring_filling or pos < ring_pos:
-        pen = get_ring_pen()
-        done, rest = (pen, BLACK_PEN) if filling else (BLACK_PEN, pen)
+        pens = get_ring_pens()
+        done, rest = (pens, BLACK_PENS) if filling else (BLACK_PENS, pens)
         draw_ring(0, pos, done)
         draw_ring(pos, RING_LENGTH, rest)
     elif pos > ring_pos:
-        draw_ring(ring_pos, pos, get_ring_pen() if filling else BLACK_PEN)
+        draw_ring(ring_pos, pos, get_ring_pens() if filling else BLACK_PENS)
     ring_pos, ring_filling = pos, filling
 
 # Moon picture (bottom left): level with the colon, its left edge lined up
