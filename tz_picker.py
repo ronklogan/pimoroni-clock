@@ -1,6 +1,6 @@
 # On-screen time zone picker for the Presto bedroom clock.
 #
-# Swipe up from the bottom of the clock to open it: pick a region
+# Opened from the Settings menu (swipe down): pick a region
 # (America, Europe, ...), then a city from a scrolling list. The choice is
 # saved in settings.json and takes effect immediately.
 #

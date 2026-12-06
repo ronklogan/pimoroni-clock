@@ -11,6 +11,7 @@ import machine
 import moon
 import net
 import network
+import settings_menu
 import timezone
 import tz_picker
 import ui
@@ -69,7 +70,7 @@ for v, font, points in ((vector, "OpenSans-ExtraBold.af", 200),
 presto.set_backlight(0.2)
 messages = ui.Screen(presto)  # draws status messages like "Connecting..."
 
-# Time zone and DST rules: picked on screen (first-time setup, then swipe up)
+# Time zone and DST rules: picked on screen (first-time setup, then Settings)
 # and saved in settings.json. See timezone.py.
 tz = timezone.load()
 
@@ -85,8 +86,7 @@ first_render = True
 # Touch gestures:
 #  - swipe left from the right edge: next color
 #  - swipe right from the left edge: previous color
-#  - swipe down from the top edge: Wi-Fi setup
-#  - swipe up from the bottom edge: time zone
+#  - swipe down from the top edge: Settings menu (Wi-Fi, time zone)
 EDGE_ZONE = 80          # a swipe must start within this many px of its edge
 SWIPE_DISTANCE = 120    # and travel at least this far, mostly in one direction
 
@@ -203,8 +203,8 @@ async def sync_time():
 # Startup. Wi-Fi comes first: once the clock is online it can set the time
 # and look up its time zone from its IP address (timezone.detect()).
 #   First run (no time zone saved yet):
-#     online:  the looked-up zone is used, with no time zone screen (swipe
-#              up to change it). If the lookup fails, a zone must be picked
+#     online:  the looked-up zone is used, with no time zone screen (change it
+#              in Settings). If the lookup fails, a zone must be picked
 #              (Cancel is disabled).
 #     offline: Wi-Fi was canceled. A zone must be picked, then the date and
 #              time are set by hand (set_time_screen, further down).
@@ -845,7 +845,7 @@ if not time_known:
 #           Wi-Fi network connected
 #   zones   downloads the time zone rules about once a week
 #   moon    downloads the moon picture every 6 hours
-# The Wi-Fi and time zone screens run until they close, which pauses all of
+# The Settings, Wi-Fi and time zone screens run until they close, which pauses all of
 # the tasks: those screens own the display while they're up.
 
 async def clock_task():
@@ -933,8 +933,6 @@ async def touch_task():
                             and abs(dy) < dx // 2)
             swiped_down = (start_y < EDGE_ZONE and dy >= SWIPE_DISTANCE
                            and abs(dx) < dy // 2)
-            swiped_up = (start_y > HEIGHT - EDGE_ZONE and -dy >= SWIPE_DISTANCE
-                         and abs(dx) < -dy // 2)
 
             if swiped_left or swiped_right:
                 gesture_done = True
@@ -947,14 +945,14 @@ async def touch_task():
             elif swiped_down:
                 gesture_done = True
                 touch_down = False
-                if wifi_setup.run(presto):
-                    next_sync = 0  # the sync task sets the time right away
-                first_render = True
-            elif swiped_up:
-                gesture_done = True
-                touch_down = False
-                if tz_picker.run(presto):
-                    tz = timezone.load()
+                # the picked screen closes back to the clock, not the menu
+                picked = settings_menu.run(presto)
+                if picked == "wifi":
+                    if wifi_setup.run(presto):
+                        next_sync = 0  # the sync task sets the time right away
+                elif picked == "timezone":
+                    if tz_picker.run(presto):
+                        tz = timezone.load()
                 first_render = True
         await asyncio.sleep_ms(TOUCH_MS)
 

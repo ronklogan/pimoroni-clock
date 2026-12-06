@@ -1,6 +1,6 @@
 # On-screen Wi-Fi setup for the Presto bedroom clock.
 #
-# Swipe down from the top of the clock to open it: pick a network from a
+# Opened from the Settings menu (swipe down): pick a network from a
 # scanned list, type the password on the on-screen keyboard, and the clock connects and
 # remembers it in wifi.json on the Presto (which takes priority over the
 # WIFI_SSID / WIFI_PASSWORD in secrets.py).

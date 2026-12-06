@@ -4,7 +4,7 @@ Use Thonny to connect to and edit the source files.
 
 ## Files to copy to the Presto
 
-`main.py`, `config.py`, `ui.py`, `wifi_setup.py`, `timezone.py`, `tz_picker.py`, `net.py`, `moon.py`, `alexa.py`, `mqtt.py`, `zones.json`, the `OpenSans-*.af` fonts, the `certs/` folder (for Alexa; see below), and (optionally) `secrets.py`. The `tests/`, `tools/` and `docs/` folders stay on your computer.
+`main.py`, `config.py`, `ui.py`, `settings_menu.py`, `wifi_setup.py`, `timezone.py`, `tz_picker.py`, `net.py`, `moon.py`, `alexa.py`, `mqtt.py`, `zones.json`, the `OpenSans-*.af` fonts, the `certs/` folder (for Alexa; see below), and (optionally) `secrets.py`. The `tests/`, `tools/` and `docs/` folders stay on your computer.
 
 Copy `secrets.example.py` to `secrets.py` and add the Wi-Fi network name and password, or set Wi-Fi up on screen instead (below). The clock re-syncs with NTP every 6 hours to correct drift.
 
@@ -27,8 +27,7 @@ Everything else works without any of them.
 |---|---|
 | Swipe left from the right edge | Next color |
 | Swipe right from the left edge | Previous color |
-| Swipe down from the top edge | Wi-Fi setup |
-| Swipe up from the bottom edge | Time zone |
+| Swipe down from the top edge | Settings: Wi-Fi and Time zone |
 
 Tapping does nothing, so a sleepy bump won't change anything. The exception: when Alexa has turned the screen off, any touch turns it back on.
 
@@ -40,17 +39,17 @@ The clock's certificate and key go in `certs/` (git-ignored): `tools/iot_certs.s
 
 ## Starting up
 
-The first time it starts, the clock opens the Wi-Fi screen. Once it's on a network, it sets the time and looks up its time zone from its IP address (`DETECT_URL` in `config.py`; a VPN gives the VPN's zone). The clock uses that zone straight away; swipe up to change it. If the lookup fails, or you cancel the Wi-Fi screen, you must pick a zone (Cancel is grayed out). Without Wi-Fi, you then set the date and time by hand.
+The first time it starts, the clock opens the Wi-Fi screen. Once it's on a network, it sets the time and looks up its time zone from its IP address (`DETECT_URL` in `config.py`; a VPN gives the VPN's zone). The clock uses that zone straight away; change it in Settings. If the lookup fails, or you cancel the Wi-Fi screen, you must pick a zone (Cancel is grayed out). Without Wi-Fi, you then set the date and time by hand.
 
 After that, if the saved network can't be reached at startup, the Wi-Fi screen opens with a Retry button. Cancel it and the clock asks for the time zone (Cancel keeps the current one) and then the date and time. Join a different network and the clock looks up its time zone again; only if it differs from the saved one does the time zone screen open, on the saved zone.
 
 ## Wi-Fi
 
-Swipe down from the top: pick a network, type the password and tap Join. The network is saved on the Presto in `wifi.json`, which takes priority over `secrets.py`. If the clock can't connect at startup, it opens the same screen automatically, with a Retry button for the saved network.
+Swipe down from the top and tap **Wi-Fi**: pick a network, type the password and tap Join. The network is saved on the Presto in `wifi.json`, which takes priority over `secrets.py`. If the clock can't connect at startup, it opens the same screen automatically, with a Retry button for the saved network.
 
 ## Time zone
 
-Swipe up from the bottom: pick a region, then drag to scroll and tap a city. Each city shows its current UTC offset, and your current zone is highlighted. The choice is saved on the Presto in `settings.json`.
+Swipe down from the top and tap **Time zone**: pick a region, then drag to scroll and tap a city. Each city shows its current UTC offset, and your current zone is highlighted. The choice is saved on the Presto in `settings.json`.
 
 `zones.json` lists every time zone with its daylight saving rule, e.g. `"America/Los_Angeles": "PST8PDT,M3.2.0,M11.1.0"` (UTC−8, DST from the 2nd Sunday in March to the 1st Sunday in November). The clock works out DST changes itself from that rule, offline.
 
