@@ -443,15 +443,26 @@ def _ring_runs():
     near, far_x, far_y = a + r, WIDTH - a - r, HEIGHT - a - r  # corner centers
     rc = r - w / 2                     # arc radius along the line's middle
     arc = int(math.pi / 2 * rc + 0.5)  # length of each quarter circle
+
+    def corner(cx, cy, angle0):
+        # the top-left of the w x w square drawn for each pixel along a
+        # quarter circle, worked out once here rather than on every draw
+        squares = []
+        for i in range(arc):
+            angle = angle0 + (i + 0.5) / arc * math.pi / 2
+            squares.append((int(cx + rc * math.cos(angle) - w / 2),
+                            int(cy + rc * math.sin(angle) - w / 2)))
+        return tuple(squares)
+
     return (
         ("top", far_x - CX, CX),              # 12 o'clock to the top right
-        ("arc", arc, (far_x, near, -math.pi / 2, rc)),
+        ("arc", arc, corner(far_x, near, -math.pi / 2)),
         ("right", far_y - near, near),
-        ("arc", arc, (far_x, far_y, 0, rc)),
+        ("arc", arc, corner(far_x, far_y, 0)),
         ("bottom", far_x - near, far_x),      # right to left
-        ("arc", arc, (near, far_y, math.pi / 2, rc)),
+        ("arc", arc, corner(near, far_y, math.pi / 2)),
         ("left", far_y - near, far_y),        # bottom to top
-        ("arc", arc, (near, near, math.pi, rc)),
+        ("arc", arc, corner(near, near, math.pi)),
         ("top", CX - near, near),             # top left to 12 o'clock
     )
 
@@ -470,11 +481,8 @@ def draw_run(kind, n, at, s0, s1):
     elif kind == "left":
         display.rectangle(a, at - s1, w, s1 - s0)
     else:  # a corner: a small square per pixel along the quarter circle
-        cx, cy, angle0, rc = at
-        for i in range(s0, s1):
-            angle = angle0 + (i + 0.5) / n * math.pi / 2
-            display.rectangle(int(cx + rc * math.cos(angle) - w / 2),
-                              int(cy + rc * math.sin(angle) - w / 2), w, w)
+        for x, y in at[s0:s1]:
+            display.rectangle(x, y, w, w)
 
 def draw_ring(p0, p1, pen):
     # paint the ring from p0 to p1 px along it, measured from 12 o'clock
