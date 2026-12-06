@@ -510,7 +510,7 @@ def update_ring(minute, second, full=False):
     ring_pos, ring_filling = pos, filling
 
 # Moon picture (bottom left): level with the colon, its left edge lined up
-# with the day number's. Shown while it's fresh; see moon.py.
+# with the day number's, in the digits' color. Shown while it's fresh; see moon.py.
 moon_picture = moon.Moon(display)
 
 def draw_moon():
@@ -519,7 +519,7 @@ def draw_moon():
     width, height = moon_picture.size
     center_y = int(COLON_BASELINE - colon_height / 2)
     if PANEL_X + DAY_INDENT + width <= COLON_BOX_LEFT and center_y + height // 2 <= HEIGHT - RING_CLEAR:
-        moon_picture.draw(PANEL_X + DAY_INDENT, center_y, dimmed)
+        moon_picture.draw(PANEL_X + DAY_INDENT, center_y, dimmed, color)
 
 # Date panel (top left): weekday, a big day number, the month, in the
 # digits' color and sized to read from across the room. Baselines are

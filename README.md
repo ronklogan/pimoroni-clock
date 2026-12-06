@@ -17,6 +17,7 @@ Copy `secrets.example.py` to `secrets.py` and add the Wi-Fi network name and pas
 | `ZONES_URL` | A fresh `zones.json` about once a week | the clock keeps using the `zones.json` you copied to it |
 | `DETECT_URL` | The time zone for the clock's IP address, when it joins a network | you pick the time zone on screen |
 | `MOON_URL` | A moon picture every 6 hours (format in `moon.py`) | there's no moon |
+| `MOON_TINT` | `True`: the moon is drawn in the digits' color; `False`: in its own colors | (not a URL: set `True` or `False`) |
 | `IOT_THING` | Alexa: the AWS IoT thing the clock follows | (only used once `certs/` holds a certificate) |
 
 Everything else works without any of them.

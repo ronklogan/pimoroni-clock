@@ -17,6 +17,9 @@ DETECT_URL = "https://www.ronklogan.com/clock/timezone"
 # filled in with year, month, day and hour. None: no moon.
 MOON_URL = "https://moon.ronklogan.com/{:04d}/{:02d}/{:02d}T{:02d}.rgb565"
 
+# True: draw the moon in the digits' color. False: in its own colors.
+MOON_TINT = True
+
 # Alexa: the AWS IoT thing whose Device Shadow the clock follows, also its MQTT
 # client ID. Only used when certs/ holds a certificate (docs/alexa-architecture.md).
 IOT_THING = "ronklogan-presto-clock"
