@@ -385,42 +385,220 @@ def draw_minute(minute):
     draw_digits(minute_text(minute), MINUTE_BASELINE)
 
 # Digits roll when they change: the old one slides up and out of its box
-# while the new one slides up into place from below.
+# while the new one slides up into place from below. A digit that doesn't
+# change stays put.
+#
+# Drawing the big digits is slow (about 10 ms each, shadow included), so a
+# roll draws them only at its start, before the screen is updated, and copies
+# the pixels into memory. Each frame then just slides the changing digit's
+# columns up. Where the digit that stays reaches into those columns (the
+# digits' shapes can overlap a little), it's filled in behind the sliding one,
+# as the clock draws them; the roll's last frame is copied from a full
+# drawing of the new digits.
 ROLL_MS = 450
 
-def set_clip(box=None):
-    # clip both the display and the vector text to box (x, y, w, h)
-    if box is None:
-        display.remove_clip()
-        vector.set_clip((0, 0, WIDTH, HEIGHT))
-    else:
-        display.set_clip(*box)
-        vector.set_clip(box)
+FRAME = memoryview(display)       # the framebuffer, RGB565
+LINE = len(FRAME) // HEIGHT       # bytes per screen line
+
+@micropython.viper
+def _grab(frame, buf, start: int, line: int, words: int, rows: int):
+    # copy a rectangle of the framebuffer (rows of `words` 32-bit words, the
+    # first at byte `start`) into buf, packed row after row
+    f = ptr32(frame)
+    b = ptr32(buf)
+    at = start >> 2
+    step = line >> 2
+    j = 0
+    r = 0
+    while r < rows:
+        i = 0
+        while i < words:
+            b[j] = f[at + i]
+            i += 1
+            j += 1
+        at += step
+        r += 1
+
+@micropython.viper
+def _slide(frame, old, new, start: int, line: int, words: int, rows: int, d: int):
+    # draw the rectangle _grab copied, scrolled up by d rows: old from its row
+    # d down, then new from its top (d = rows shows just new)
+    f = ptr32(frame)
+    o = ptr32(old)
+    n = ptr32(new)
+    at = start >> 2
+    step = line >> 2
+    r = 0
+    while r < rows:
+        src = r + d
+        i = 0
+        if src < rows:
+            k = src * words
+            while i < words:
+                f[at + i] = o[k + i]
+                i += 1
+        else:
+            k = (src - rows) * words
+            while i < words:
+                f[at + i] = n[k + i]
+                i += 1
+        at += step
+        r += 1
+
+@micropython.viper
+def _grab16(frame, buf, start: int, line: int, pixels: int, rows: int):
+    # _grab for any width: rows of `pixels` 16-bit pixels
+    f = ptr16(frame)
+    b = ptr16(buf)
+    at = start >> 1
+    step = line >> 1
+    j = 0
+    r = 0
+    while r < rows:
+        i = 0
+        while i < pixels:
+            b[j] = f[at + i]
+            i += 1
+            j += 1
+        at += step
+        r += 1
+
+@micropython.viper
+def _put16(frame, buf, start: int, line: int, pixels: int, rows: int, behind: int):
+    # copy what _grab16 took back to the screen; behind: only into black
+    # pixels, so whatever is already drawn stays in front
+    f = ptr16(frame)
+    b = ptr16(buf)
+    at = start >> 1
+    step = line >> 1
+    j = 0
+    r = 0
+    while r < rows:
+        i = 0
+        while i < pixels:
+            if not behind or f[at + i] == 0:
+                f[at + i] = b[j]
+            i += 1
+            j += 1
+        at += step
+        r += 1
+
+_extents = {}  # (ch, slot) -> digit_extent(ch, slot)
+
+def digit_extent(ch, slot):
+    # (left, right) screen columns that ch reaches in slot 0 (tens) or 1
+    # (ones), shadow included; None for a blank slot
+    if ch == " ":
+        return None
+    key = (ch, slot)
+    if key not in _extents:
+        x, glyph_x = digit_x(ch, slot)
+        width = vector.measure_text(ch)[2]
+        # the main glyph is SHADOW_OFFSET left of its shadow
+        _extents[key] = ((x - SHADOW_OFFSET + glyph_x) * x_scale, (x + glyph_x + width) * x_scale)
+    return _extents[key]
+
+AA_MARGIN = 2  # px of antialiasing beyond a digit's measured shape
+
+class RollStrip:
+    # one box's memory for rolling
+    def __init__(self, box):
+        x, self.y, w, self.rows = box
+        # 32-bit copies need even columns: shrink to them (the box's edges
+        # are blank margin)
+        self.x0, self.x1 = (x + 1) & ~1, (x + w) & ~1
+        size = (self.x1 - self.x0) * 2 * self.rows
+        # made once, so a roll never waits for memory
+        self.old = bytearray(size)    # the sliding columns before
+        self.new = bytearray(size)    # and after
+        self.keep = bytearray(size)   # the digit that stays, where it overlaps them
+        self.final = bytearray(size)  # the same columns in a full drawing of the new digits
+
+    def plan(self, old, new):
+        # (x0, x1, overlap): the columns that slide, and (b0, b1), the
+        # columns among them that the digit that stays reaches into, or None
+        tens, ones = old[0] != new[0], old[1] != new[1]
+        if tens == ones:
+            return self.x0, self.x1, None  # both change: everything slides
+        moving = [e for e in (digit_extent(old[ones], ones), digit_extent(new[ones], ones)) if e]
+        staying = digit_extent(new[tens], tens)  # tens is 1 if the tens digit stays
+        if ones:
+            x0 = max(self.x0, int(min(e[0] for e in moving)) - AA_MARGIN & ~1)
+            x1 = self.x1
+            reach = staying and min(x1, int(staying[1]) + AA_MARGIN + 1)
+            overlap = (x0, reach) if staying and reach > x0 else None
+        else:
+            x0 = self.x0
+            x1 = min(self.x1, int(max(e[1] for e in moving)) + AA_MARGIN + 2 & ~1)
+            reach = staying and max(x0, int(staying[0]) - AA_MARGIN)
+            overlap = (reach, x1) if staying and reach < x1 else None
+        return x0, x1, overlap
+
+ROLL_STRIPS = {HOUR_BOX: RollStrip(HOUR_BOX), MINUTE_BOX: RollStrip(MINUTE_BOX)}
+
+def _draw_box(text, baseline, box):
+    display.set_pen(BLACK_PEN)
+    display.rectangle(*box)
+    draw_digits(text, baseline)
+
+def prepare_roll(changes):
+    # changes: [(old text, new text, baseline, box)]. Draws and copies what
+    # roll_frame() needs; returns that.
+    slides = []
+    for old, new, baseline, box in changes:
+        strip = ROLL_STRIPS[box]
+        x0, x1, overlap = strip.plan(old, new)
+        at = strip.y * LINE + x0 * 2
+        words = (x1 - x0) // 2
+        rows = strip.rows
+        # none of this shows until the first frame's screen update
+        if overlap is None:
+            _grab(FRAME, strip.old, at, LINE, words, rows)  # already on screen
+            _draw_box(new, baseline, box)
+            _grab(FRAME, strip.new, at, LINE, words, rows)
+            band = None
+        else:
+            # each digit on its own, so the one that stays doesn't slide
+            stays = 0 if old[0] == new[0] else 1
+            alone = lambda text, slot: text[0] + " " if slot == 0 else " " + text[1]
+            b0, b1 = overlap
+            band = (strip.y * LINE + b0 * 2, b1 - b0)
+            _draw_box(alone(old, 1 - stays), baseline, box)
+            _grab(FRAME, strip.old, at, LINE, words, rows)
+            _draw_box(alone(new, 1 - stays), baseline, box)
+            _grab(FRAME, strip.new, at, LINE, words, rows)
+            _draw_box(alone(new, stays), baseline, box)
+            _grab16(FRAME, strip.keep, band[0], LINE, band[1], rows)
+            _draw_box(new, baseline, box)
+            _grab16(FRAME, strip.final, band[0], LINE, band[1], rows)
+        slides.append((strip, at, words, band))
+    return slides
+
+def roll_frame(slides, t):
+    # draw the rolling digits t (0-1) of the way through
+    for strip, at, words, band in slides:
+        rows = strip.rows
+        d = int(rows * t * t * (3 - 2 * t))  # ease in and out
+        _slide(FRAME, strip.old, strip.new, at, LINE, words, rows, d)
+        if band is not None:
+            if t >= 1:
+                _put16(FRAME, strip.final, band[0], LINE, band[1], rows, 0)
+            else:
+                _put16(FRAME, strip.keep, band[0], LINE, band[1], rows, 1)
 
 async def roll(changes, each_frame):
     # changes: [(old text, new text, baseline, box)] for the hours and/or
-    # minutes. Digits that didn't change stay put. each_frame() draws
-    # whatever else moves (colon, ring) before each screen update.
-    span = CY - RING_CLEAR  # far enough to move a digit out of its box
+    # minutes. each_frame() draws whatever else moves (colon, ring) before
+    # each screen update.
+    slides = prepare_roll(changes)
     start = time.ticks_ms()
     while True:
         t = min(1, time.ticks_diff(time.ticks_ms(), start) / ROLL_MS)
-        d = int(span * t * t * (3 - 2 * t))  # ease in and out
-        for old, new, baseline, box in changes:
-            keep = "".join(o if o == n else " " for o, n in zip(old, new))
-            going = "".join(" " if o == n else o for o, n in zip(old, new))
-            coming = "".join(" " if o == n else n for o, n in zip(old, new))
-            set_clip(box)
-            display.set_pen(BLACK_PEN)
-            display.rectangle(*box)
-            draw_digits(keep, baseline)
-            draw_digits(going, baseline - d)
-            draw_digits(coming, baseline + span - d)
-        set_clip()
+        roll_frame(slides, t)
         each_frame()
         presto.update()
         if t >= 1:
-            return
+            return  # the last frame is exactly the new digits
         await asyncio.sleep_ms(0)  # let touches and downloads run between frames
 
 # The colon breathes: it fades smoothly down and back up.
