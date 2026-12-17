@@ -16,6 +16,7 @@ import settings_menu
 import timezone
 import tz_picker
 import ui
+import update
 import wifi_setup
 from presto import Presto
 from touch import Button
@@ -120,6 +121,7 @@ power_on = True
 display_mode = "AUTO"
 backlight = DEFAULT_BACKLIGHT
 voice = None                # the alexa.Alexa, once the clock starts
+update_request = None       # an over-the-air update Alexa's shadow asked for
 
 def set_color(hue, sat):
     # pens for the digits, colon and ring, made once per color change
@@ -1054,7 +1056,7 @@ def dim_now(hour):
 def apply_alexa(fields):
     # Apply desired shadow fields from Alexa (alexa.py). Returns the fields
     # applied, with their new values; bad or unknown ones are left out.
-    global power_on, display_mode, backlight, first_render, next_sync
+    global power_on, display_mode, backlight, first_render, next_sync, update_request
     applied = {}
     number = (int, float)
     value = fields.get("power")
@@ -1080,7 +1082,11 @@ def apply_alexa(fields):
     if isinstance(value, number):
         next_sync = 0  # the sync task syncs right away
         applied["syncRequest"] = value
-    if set(applied) - {"syncRequest"}:
+    value = fields.get("update")
+    if update.valid_request(value):
+        update_request = value  # the update task downloads it
+        applied["update"] = value
+    if set(applied) - {"syncRequest", "update"}:
         apply_backlight()
         save_display()
         first_render = True  # redraw in the new color / brightness
@@ -1099,6 +1105,8 @@ if not time_known:
 #           Wi-Fi network connected
 #   zones   downloads the time zone rules about once a week
 #   moon    downloads the moon picture every 6 hours
+#   update  installs over-the-air updates (update.py), and keeps a new
+#           version once it has run for a couple of minutes
 # The Settings, Wi-Fi and time zone screens run until they close, which pauses all of
 # the tasks: those screens own the display while they're up.
 
@@ -1236,6 +1244,36 @@ async def moon_task():
                 first_render = True  # redraw the face with the new picture
         await asyncio.sleep(5)
 
+async def update_task():
+    global update_request
+    # what's running now, and whether boot.py had to roll a bad update back
+    bad = update.rolled_back()
+    voice.report({"version": update.version(), "updateStatus": None,
+                  "updateError": "{} didn't start; rolled back".format(bad) if bad else None})
+    if update.on_trial() or bad:
+        await asyncio.sleep_ms(update.CONFIRM_MS)
+        update.confirm()  # this version works: boot.py keeps it
+    while True:
+        if update_request and online():
+            request, update_request = update_request, None
+            new_version = request["version"]
+            print("update: installing", new_version)
+            voice.report({"updateStatus": "downloading " + new_version})
+            try:
+                restart = await update.install(new_version, request["manifest"])
+            except Exception as e:
+                print("update failed:")
+                sys.print_exception(e)
+                voice.report({"updateStatus": None,
+                              "updateError": "{}: {}".format(new_version, repr(e))})
+                continue
+            if restart:
+                show_message("Updating...")
+                time.sleep(1)  # (blocks the other tasks, so the message stays up)
+                machine.reset()  # boot.py installs the new files
+            voice.report({"version": update.version(), "updateStatus": None, "updateError": None})
+        await asyncio.sleep(1)
+
 async def keep_running(name, task):
     # Run a task forever. If it fails, print why and start it again, so one
     # bug can't silently stop part of the clock.
@@ -1258,6 +1296,7 @@ async def main():
         keep_running("sync", sync_task),
         keep_running("zones", zones_task),
         keep_running("moon", moon_task),
+        keep_running("update", update_task),
     )
 
 asyncio.run(main())

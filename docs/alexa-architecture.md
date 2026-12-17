@@ -118,6 +118,7 @@ Alexa has two kinds of skills, and they handle commands differently.
 - `color`: hue and saturation 0–1, to match the HSV pens in `main.py` (Alexa sends hue in degrees). Edge swipes still step through the four presets and report the new color.
 - `syncRequest`: a new value (the Lambda uses the current Unix time) makes the clock sync with NTP now; it reports `lastSync` after every good sync.
 - `seen`: refreshed every 5 minutes. The Lambda treats the clock as offline once it's 15 minutes old.
+- `update`, `version`, `updateStatus`, `updateError`: over-the-air updates, set by `tools/publish_update.py` rather than the Lambda (README, *Updating over Wi-Fi*). No IoT policy change is needed: they travel on the same shadow topics.
 - **Desired holds only changes on their way.** Whenever the clock applies or reports a field, it also sets that field's desired value to null. A desired value equal to the reported one makes no delta and stays, harmlessly.
 - **Deltas hold only what changed:** a new hue arrives as `{"color": {"hue": 0.66}}`, so the clock merges it with its current color.
 - The clock saves power, color, display mode and backlight in `settings.json`, so they survive a restart. After a restart the screen is on for the setup screens, then a saved "off" applies.

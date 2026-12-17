@@ -17,6 +17,11 @@ DETECT_URL = "https://www.ronklogan.com/clock/timezone"
 # filled in with year, month, day and hour. None: no moon.
 MOON_URL = "https://moon.ronklogan.com/{:04d}/{:02d}/{:02d}T{:02d}.rgb565"
 
+# Over-the-air updates: where tools/publish_update.py uploads the clock's files
+# (each named by its SHA-256) for the clock to download. Ends in "/".
+# None: update over USB only.
+UPDATE_URL = "https://www.ronklogan.com/clock/update/"
+
 # True: draw the moon in the digits' color. False: in its own colors.
 MOON_TINT = True
 

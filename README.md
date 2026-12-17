@@ -4,7 +4,7 @@ Use Thonny to connect to and edit the source files.
 
 ## Files to copy to the Presto
 
-`main.py`, `config.py`, `ui.py`, `settings_menu.py`, `wifi_setup.py`, `timezone.py`, `tz_picker.py`, `net.py`, `moon.py`, `alexa.py`, `mqtt.py`, `zones.json`, the `OpenSans-*.af` fonts, the `certs/` folder (for Alexa; see below), and (optionally) `secrets.py`. The `tests/`, `tools/` and `docs/` folders stay on your computer.
+`boot.py`, `update.py`, `main.py`, `config.py`, `ui.py`, `settings_menu.py`, `wifi_setup.py`, `timezone.py`, `tz_picker.py`, `net.py`, `moon.py`, `alexa.py`, `mqtt.py`, `zones.json`, the `OpenSans-*.af` fonts, the `certs/` folder (for Alexa; see below), and (optionally) `secrets.py`. The `tests/`, `tools/` and `docs/` folders stay on your computer.
 
 Copy `secrets.example.py` to `secrets.py` and add the Wi-Fi network name and password, or set Wi-Fi up on screen instead (below). The clock re-syncs with NTP every 6 hours to correct drift.
 
@@ -18,6 +18,7 @@ Copy `secrets.example.py` to `secrets.py` and add the Wi-Fi network name and pas
 | `DETECT_URL` | The time zone for the clock's IP address, when it joins a network | you pick the time zone on screen |
 | `MOON_URL` | A moon picture every 6 hours (format in `moon.py`) | there's no moon |
 | `MOON_TINT` | `True`: the moon is drawn in the digits' color; `False`: in its own colors | (not a URL: set `True` or `False`) |
+| `UPDATE_URL` | Where over-the-air updates are downloaded from (below) | you update over USB |
 | `IOT_THING` | Alexa: the AWS IoT thing the clock follows | (only used once `certs/` holds a certificate) |
 
 Everything else works without any of them.
@@ -37,6 +38,22 @@ Tapping does nothing, so a sleepy bump won't change anything. The exception: whe
 "Alexa, set the bedroom clock to blue", "…turn off the bedroom clock", "…set the bedroom clock to 50 percent" (backlight), "…set the bedroom clock display to dim / bright / auto", and "Alexa, turn on clock sync". The clock follows its AWS IoT Device Shadow over MQTT (`alexa.py`, `mqtt.py`), which an Alexa Smart Home skill updates. This needs your own AWS account and Amazon developer account; the design, and what to set up on the AWS and Alexa side, are in [docs/alexa-architecture.md](docs/alexa-architecture.md).
 
 The clock's certificate and key go in `certs/` (git-ignored): `tools/iot_certs.sh` makes the key and downloads the certificate, and `python3 tools/run_iot_test.py` copies them to the Presto and checks the connection. Without `certs/`, the clock works as before, without voice control.
+
+## Updating over Wi-Fi
+
+Once `boot.py` and `update.py` are on the clock (copied over USB once), update it from your computer without unplugging it:
+
+```
+CLOCK_BUCKET=your-site-bucket python3 tools/publish_update.py
+```
+
+The script uploads the clock's files to the S3 bucket that serves `UPDATE_URL` (each named by its SHA-256, so they can be cached for good), then asks the clock for the update through its Device Shadow, the same way Alexa changes its color, and waits until the clock reports the new version. The clock downloads only the files that changed, checks each against its hash, shows "Updating..." and restarts. The version is the git commit (`git describe`); uncommitted edits are sent too, marked `-dirty`. `--dry-run` lists what would be sent.
+
+- **A bad update rolls itself back.** A new version is on trial until it has run for 2 minutes. If it crashes or hangs, unplug the clock and plug it back in: `boot.py` sees it never got that far and puts the previous files back (kept in `backup/`). The shadow's `updateError` says it rolled back.
+- **Never sent:** `boot.py` (the way back, so copy it over USB), `secrets.py`, and what lives only on the clock: `wifi.json`, `settings.json`, `zones.json`, `certs/`.
+- **Offline?** The request waits in the shadow, and the clock updates when it's next online.
+- **Security:** the request arrives over the clock's certificate-checked AWS IoT connection and carries the manifest's hash, and every file is checked against the manifest, so a tampered download is refused even though `net.py` doesn't check the web server's certificate.
+- Needs the Alexa setup's `certs/` on the clock, and on your computer the AWS CLI with `s3:PutObject` on the bucket and shadow access to the thing.
 
 ## Starting up
 

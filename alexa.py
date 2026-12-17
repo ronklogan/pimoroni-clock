@@ -13,6 +13,9 @@
 #   displayMode  "AUTO" | "BRIGHT" | "DIM" AUTO dims overnight
 #   backlight    0-1                       screen brightness while on
 #   syncRequest  number                    a new value means "sync the time now"
+#   update       {"version", "manifest"}   install an over-the-air update (update.py)
+#   version      the version running (reported only)
+#   updateStatus / updateError   how an update is going (reported only)
 #   lastSync     Unix time of the last good time sync (reported only)
 #   seen         Unix time, refreshed every few minutes (reported only), so
 #                the skill can tell when the clock is offline
