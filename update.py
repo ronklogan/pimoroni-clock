@@ -9,7 +9,7 @@
 # The shadow arrives over a TLS connection that checks the server's and the
 # clock's certificates, so the manifest's hash can be trusted; every file is
 # then checked against the manifest. Only files that differ are downloaded.
-# They go into update/, and the clock restarts; boot.py moves them into place,
+# They go into staged/, and the clock restarts; boot.py moves them into place,
 # keeps the old ones in backup/, and rolls back if the new version doesn't
 # run for CONFIRM_MS (see boot.py).
 #
@@ -32,7 +32,7 @@ URL = getattr(config, "UPDATE_URL", None)
 CONFIRM_MS = 2 * 60 * 1000  # run this long before a new version is kept
 
 # Shared with boot.py
-STAGE = "update"
+STAGE = "staged"  # (not "update": MicroPython would import that folder, not this file)
 PLAN = STAGE + "/plan.json"
 VERSION = "version.json"
 
@@ -140,7 +140,7 @@ async def _download(file_hash):
 
 
 async def install(new_version, manifest_hash):
-    # Download the update the shadow asked for into update/. Returns True when
+    # Download the update the shadow asked for into staged/. Returns True when
     # files are waiting there (restart to install them), False when the clock
     # already has them all. Raises on any failure; the clock carries on with
     # what it has.
@@ -173,7 +173,7 @@ async def install(new_version, manifest_hash):
         info["version"] = new_version
         _write_info(info)
         return False
-    # the list of files goes in last: boot.py ignores update/ until it's there
+    # the list of files goes in last: boot.py ignores staged/ until it's there
     with open(PLAN + ".tmp", "w") as f:
         json.dump({"version": new_version, "files": changed}, f)
     os.rename(PLAN + ".tmp", PLAN)

@@ -1,9 +1,11 @@
-# Runs before main.py every time the clock starts. Two jobs, both for
+# Runs first every time the clock starts: main.py's first line imports it.
+# (The Presto's firmware has a boot module of its own built in, and runs that
+# instead of this file.) Two jobs, both for
 # over-the-air updates (update.py downloads them; see README, "Updating over
 # Wi-Fi"):
 #
-#   1. Install a downloaded update: update.py leaves the new files in update/
-#      and a list of them in update/plan.json. Here the current files are
+#   1. Install a downloaded update: update.py leaves the new files in staged/
+#      and a list of them in staged/plan.json. Here the current files are
 #      copied to backup/, then the new ones moved into place.
 #   2. Roll back a bad one: a new version is on trial until main.py has run
 #      for a couple of minutes (update.confirm()). If the clock starts again
@@ -17,7 +19,8 @@
 import json
 import os
 
-STAGE = "update"                  # downloaded files waiting to be installed
+STAGE = "staged"                  # downloaded files waiting to be installed
+                                  # (not "update": that would hide update.py)
 PLAN = STAGE + "/plan.json"       # {"version": ..., "files": [names]}
 BACKED_UP = STAGE + "/backed_up"  # exists once backup/ holds the old files
 BACKUP = "backup"                 # the previous version, for a rollback
@@ -79,9 +82,10 @@ def _empty(folder):
 
 
 def install():
+    # Returns True if it changed the clock's files
     plan = _read_json(PLAN)
     if not plan:
-        return  # nothing waiting (update.py tidies up a half-finished download)
+        return False  # nothing waiting (update.py tidies up a half-finished download)
     names = plan["files"]
     if not _exists(BACKED_UP):
         _empty(BACKUP)
@@ -98,16 +102,18 @@ def install():
     os.remove(PLAN)
     os.remove(BACKED_UP)
     print("boot: installed version", plan["version"])
+    return True
 
 
 def check_trial():
+    # Returns True if it changed the clock's files (rolled back)
     info = _read_json(VERSION)
     if not info or not info.get("trial"):
-        return
+        return False
     info["boots"] = info.get("boots", 0) + 1
     if info["boots"] <= TRIAL_STARTS:
         _write_json(VERSION, info)
-        return
+        return False
     # it started before, but never ran long enough to confirm: roll back
     try:
         names = os.listdir(BACKUP)
@@ -122,14 +128,21 @@ def check_trial():
     old["rolledBack"] = info["version"]
     _write_json(VERSION, old)  # last, so a power cut mid-copy rolls back again
     print("boot: version", info["version"], "didn't start; rolled back to", old["version"])
+    return True
 
 
 def run():
+    # Returns True if the clock must restart: the main.py that imported this
+    # is the old one
     for step in (install, check_trial):
         try:
-            step()
+            if step():
+                return True
         except Exception as e:  # never stop the clock from starting
             print("boot:", step.__name__, "failed:", repr(e))
+    return False
 
 
-run()
+if __name__ == "boot" and run():  # imported by main.py
+    import machine
+    machine.reset()

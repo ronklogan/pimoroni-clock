@@ -124,6 +124,10 @@ def main():
     print("version", version)
     for name, h in sorted(files.items()):
         print("  {:<40} {}".format(name, h[:12]))
+    for name in files:
+        if name.endswith(".py"):  # main.py must at least start, or boot.py can't roll it back
+            with open(os.path.join(ROOT, name)) as f:
+                compile(f.read(), name, "exec")
     if args.dry_run:
         return 0
     if not args.bucket:
@@ -160,7 +164,9 @@ def main():
     set_shadow(thing, {"desired": {"update": {"version": version, "manifest": manifest_hash,
                                               # always new, so a repeat still reaches the clock
                                               "at": int(time.time())}},
-                       "reported": {"updateError": None}})
+                       # forget the last request: the clock is sent only what
+                       # differs from it, which for a repeat is just "at"
+                       "reported": {"update": None, "updateStatus": None, "updateError": None}})
     if args.no_wait:
         return 0
 

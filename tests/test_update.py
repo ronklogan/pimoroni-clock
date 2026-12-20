@@ -1,5 +1,5 @@
 """Checks over-the-air updates end to end, on a pretend clock: the manifest
-tools/publish_update.py builds, update.py's download into update/, and
+tools/publish_update.py builds, update.py's download into staged/, and
 boot.py's install and rollback, including power cuts part way through.
 
     python3 -m unittest discover tests      (from the repo root)
@@ -88,15 +88,16 @@ class UpdateTests(unittest.TestCase):
     def test_update_and_keep(self):
         write(os.path.join(self.repo, "main.py"), 'FONT = "A.af"\nprint("v2")\n')
         self.assertTrue(self.download("v2", self.publish("v2")))
-        self.assertEqual(sorted(os.listdir("update")), ["main.py", "plan.json"])  # only what changed
+        self.assertEqual(sorted(os.listdir("staged")), ["main.py", "plan.json"])  # only what changed
         self.assertIn("v1", read("main.py"))  # nothing replaced until the restart
 
-        boot.run()  # restart
+        self.assertTrue(boot.run())  # restart: installs, and asks for another
+        self.assertFalse(boot.run())  # the new version starts
         self.assertIn("v2", read("main.py"))
         self.assertEqual(update.version(), "v2")
         self.assertTrue(update.on_trial())
         self.assertIn("v1", read("backup/main.py"))
-        self.assertEqual(os.listdir("update"), [])
+        self.assertEqual(os.listdir("staged"), [])
 
         update.confirm()  # ran for 2 minutes
         boot.run()
@@ -107,9 +108,10 @@ class UpdateTests(unittest.TestCase):
     def test_rollback(self):
         write(os.path.join(self.repo, "main.py"), "syntax error(\n")
         self.download("bad", self.publish("bad"))
-        boot.run()  # installs; the new main.py crashes
+        boot.run()  # installs, restarts
+        self.assertFalse(boot.run())  # the new version starts, and crashes
         self.assertIn("error", read("main.py"))
-        boot.run()  # unplugged and plugged back in
+        self.assertTrue(boot.run())  # unplugged and plugged back in
         self.assertIn("v1", read("main.py"))
         self.assertEqual(update.rolled_back(), "bad")
         self.assertEqual(update.version(), "unknown")  # what was there before
@@ -140,6 +142,12 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(read("A.af"), "font a v2")
         self.assertIn("v1", read("backup/main.py"))  # the backup wasn't overwritten
         self.assertEqual(read("backup/A.af"), "font a")
+
+    def test_folders_hide_no_module(self):
+        # on the clock, "import update" would find a folder named update first
+        self.assertEqual(update.STAGE, boot.STAGE)
+        for folder in (boot.STAGE, boot.BACKUP):
+            self.assertFalse(os.path.exists(os.path.join(ROOT, folder + ".py")), folder)
 
     def test_nothing_changed(self):
         self.assertFalse(self.download("same", self.publish("same")))
