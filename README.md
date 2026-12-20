@@ -1,5 +1,7 @@
 # Bedroom clock (Pimoroni Presto)
 
+<img src="docs/clock.png" alt="The bedroom clock showing 9:36, Saturday 19 December, and the moon" width="320">
+
 Use Thonny to connect to and edit the source files.
 
 ## Files to copy to the Presto
