@@ -2,7 +2,52 @@
 
 <img src="docs/clock.png" alt="The bedroom clock showing 9:36, Saturday 19 December, and the moon" width="320">
 
-Use Thonny to connect to and edit the source files.
+A bedside clock for the [Pimoroni Presto](https://shop.pimoroni.com/products/presto), written in MicroPython.
+
+## Connecting to the Presto
+
+Plug the Presto into your computer with a USB cable that carries data (some only charge). Then use either of these to copy files to it: Thonny, an app with a file browser, or `mpremote`, MicroPython's command-line tool. On a Mac, [Homebrew](https://brew.sh) installs both.
+
+Only one program can use the USB connection at a time, so disconnect or quit one before using another. Connecting also stops the clock: restart it when you're done.
+
+### Thonny
+
+```
+brew install --cask thonny
+```
+
+1. In **Run > Configure interpreter**, choose **MicroPython (Raspberry Pi Pico)** and the Presto's port.
+2. Click **Stop** to interrupt the clock and connect.
+3. Turn on **View > Files**. Your computer's files are at the top and the Presto's are below.
+4. Select the files to copy, right-click and choose **Upload to /**.
+5. Unplug the Presto and plug it back in to start the clock.
+
+You can also open a file straight from the Presto, edit it and save it back.
+
+### mpremote
+
+```
+brew install mpremote
+```
+
+It finds the Presto by itself. From this folder, copy everything the clock needs and restart it:
+
+```
+mpremote cp boot.py update.py main.py config.py ui.py settings_menu.py wifi_setup.py timezone.py tz_picker.py net.py moon.py alexa.py mqtt.py zones.json OpenSans-*.af : + reset
+```
+
+The `:` means the Presto, and files that haven't changed are skipped. Other useful commands:
+
+| Command | What it does |
+|---|---|
+| `mpremote ls` | List the files on the Presto |
+| `mpremote cp main.py : + reset` | Copy one file and restart the clock |
+| `mpremote cp :settings.json .` | Copy a file from the Presto to this folder |
+| `mpremote rm :old.py` | Delete a file from the Presto |
+| `mpremote run main.py` | Run the clock from your computer and show its messages (Control-C stops it) |
+| `mpremote connect list` | List the connected devices |
+
+Once the clock is set up, it can also be updated [over Wi-Fi](#updating-over-wi-fi).
 
 ## Files to copy to the Presto
 
