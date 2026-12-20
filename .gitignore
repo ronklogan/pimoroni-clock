@@ -31,3 +31,6 @@ certs/
 
 # Copies of files from the Presto (may hold the Wi-Fi password)
 device-backup/
+
+# The MicroPico extension for VS Code
+.micropico
