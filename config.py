@@ -1,6 +1,6 @@
-# Where the clock gets its data from, and its AWS IoT identity.
+# How the clock looks, where it gets its data from, and its AWS IoT identity.
 #
-# The defaults are the original author's servers, which serve this clock.
+# The default servers are the original author's servers, which serve this clock.
 # To run your own, change them here. Set a URL to None to turn that feature
 # off: the clock works without any of them.
 
@@ -24,6 +24,18 @@ UPDATE_URL = "https://www.ronklogan.com/clock/update/"
 
 # True: draw the moon in the digits' color. False: in its own colors.
 MOON_TINT = True
+
+# Alexa can change these four as well. Her choice is kept on the clock until
+# you change the setting here.
+# True: 24-hour time (09:36, 21:36). False: 12-hour (9:36).
+HOUR_24 = False
+# True: show the moon the way it looks from the southern hemisphere, upside
+# down compared with the northern one.
+MOON_SOUTH = False
+# The clock dims from DIM_START until DIM_STOP, every night: hours from 0
+# (midnight) to 23. The same hour for both: it never dims.
+DIM_START = 21
+DIM_STOP = 5
 
 # Alexa: the AWS IoT thing whose Device Shadow the clock follows, also its MQTT
 # client ID. Only used when certs/ holds a certificate (docs/alexa-architecture.md).

@@ -8,6 +8,7 @@
 #   tz_picker.run(presto)                  # True if the time zone changed
 #   tz_picker.run(presto, required=True)   # no zone yet: Cancel is disabled
 #   tz_picker.run(presto, show_time=False) # the clock isn't set yet
+#   tz_picker.run(presto, hour24=True)     # show the time in 24-hour form
 
 import time
 
@@ -26,8 +27,10 @@ def city_label(name):
     return city
 
 
-def _clock_text(offset):
+def _clock_text(offset, hour24=False):
     t = time.localtime(time.time() + offset)
+    if hour24:
+        return "{:02d}:{:02d}".format(t[3], t[4])
     hour = t[3] % 12 or 12
     return "{}:{:02d} {}".format(hour, t[4], "PM" if t[3] >= 12 else "AM")
 
@@ -41,7 +44,7 @@ def _load_zone_list(ui):
     return doc["zones"] if doc else None
 
 
-def run(presto, required=False, show_time=True):
+def run(presto, required=False, show_time=True, hour24=False):
     # required: first-time setup. Cancel is grayed out, an idle timeout
     # reopens the list, and the clock's (not yet set) time isn't shown.
     # show_time=False: don't show the time either (the clock isn't set yet).
@@ -49,7 +52,7 @@ def run(presto, required=False, show_time=True):
     ui.wait_release()  # the finger that opened us may still be down
     try:
         while True:
-            result = _flow(ui, required, show_time and not required)
+            result = _flow(ui, required, show_time and not required, hour24)
             # first time, keep asking until a zone is picked (an idle timeout
             # just reopens the list), unless there's no zone list at all
             if result is not None or not required:
@@ -59,7 +62,7 @@ def run(presto, required=False, show_time=True):
         presto.update()
 
 
-def _flow(ui, required=False, show_time=True):
+def _flow(ui, required=False, show_time=True, hour24=False):
     # True if a zone was picked, None if the list closed without one, False
     # if there's no zone list to pick from
     zones = _load_zone_list(ui)
@@ -121,7 +124,7 @@ def _flow(ui, required=False, show_time=True):
         offset = tz.utc_offset()
         ui.status("Time zone set", city_label(name))
         if show_time:
-            ui.center_text("{}  {}".format(_clock_text(offset), tz.abbreviation()), ui.w // 2, ui.h // 2 + 70, 3,
+            ui.center_text("{}  {}".format(_clock_text(offset, hour24), tz.abbreviation()), ui.w // 2, ui.h // 2 + 70, 3,
                            ui.DIM)
             ui.presto.update()
         time.sleep(2)

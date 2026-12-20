@@ -20,7 +20,7 @@
 #   picture = moon.Moon(display)
 #   if picture.due(utc) and online:
 #       await picture.download(utc)       # True when there's a new picture
-#   if picture.visible(utc): picture.draw(x, center_y, dimmed, (hue, sat))
+#   if picture.visible(utc): picture.draw(x, center_y, dimmed, (hue, sat), south)
 
 import time
 import micropython
@@ -91,19 +91,25 @@ def rgb(hue, sat):
 
 
 @micropython.viper
-def _blit(dst, src, start: int, line: int, row: int, rows: int):
-    # copy rows of row bytes from src into the framebuffer dst at start
+def _blit(dst, src, start: int, line: int, row: int, rows: int, turned: int):
+    # copy rows of row bytes from src into the framebuffer dst at start;
+    # turned: upside down (by 180 degrees), reading the pixels last to first
     d = ptr8(dst)
     s = ptr8(src)
     j = 0
+    step = 2
+    if turned:
+        j = rows * row - 2
+        step = -2
     r = 0
     while r < rows:
         i = start + r * line
         k = 0
         while k < row:
             d[i + k] = s[j]
-            j += 1
-            k += 1
+            d[i + k + 1] = s[j + 1]
+            j += step
+            k += 2
         r += 1
 
 
@@ -160,10 +166,12 @@ class Moon:
               r * DIMMED >> 4, g * DIMMED >> 4, b * DIMMED >> 4)
         self.color = color
 
-    def draw(self, x, center_y, dimmed=False, color=None):
+    def draw(self, x, center_y, dimmed=False, color=None, south=False):
         # copy the picture into the framebuffer, its left edge at x, tinted
-        # (hue, sat) when MOON_TINT is on
+        # (hue, sat) when MOON_TINT is on; south: as seen from the southern
+        # hemisphere
         if TINT and (color != self.color or self.bright is None):
             self.tint(color or (0.0, 0.0))  # no color given: white
         start = (center_y - SIZE // 2) * self.line + x * 2
-        _blit(self.frame, self.dimmed if dimmed else self.bright, start, self.line, SIZE * 2, SIZE)
+        _blit(self.frame, self.dimmed if dimmed else self.bright, start, self.line, SIZE * 2, SIZE,
+              1 if south else 0)

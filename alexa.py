@@ -12,6 +12,10 @@
 #   color        {"hue": 0-1, "saturation": 0-1}
 #   displayMode  "AUTO" | "BRIGHT" | "DIM" AUTO dims overnight
 #   backlight    0-1                       screen brightness while on
+#   hour24       true | false              24-hour time
+#   moonSouth    true | false              the moon as seen from the south
+#   dimStart     0-23                      the hour AUTO starts dimming
+#   dimStop      0-23                      and the hour it stops
 #   syncRequest  number                    a new value means "sync the time now"
 #   update       {"version", "manifest"}   install an over-the-air update (update.py)
 #   version      the version running (reported only)
@@ -57,7 +61,8 @@ def _read(name):
 
 class Alexa:
     def __init__(self, get_state, apply, ready):
-        # get_state(): the clock's current {power, color, displayMode, backlight}
+        # get_state(): the clock's current {power, color, displayMode, backlight,
+        #   hour24, moonSouth, dimStart, dimStop}
         # apply(fields): apply desired fields, return {field: new value} for
         #   those it applied (unknown or bad fields are left out)
         # ready(): True when online with the time set (TLS checks dates)

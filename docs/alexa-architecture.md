@@ -20,6 +20,9 @@ Below, `<thing>` is the IoT thing's name, `IOT_THING` in `config.py`.
 | Time refresh | "Alexa, turn on clock sync" *or* "Alexa, ask bedroom clock to sync the time" | Run an NTP sync now |
 | Screen on/off (bonus) | "Alexa, turn off the bedroom clock" | Backlight off/on |
 | Backlight level (bonus) | "Alexa, set the bedroom clock to 30%" | Set backlight brightness |
+| 24-hour time | "Alexa, turn on twenty four hour time on the bedroom clock" | Show 21:36 rather than 9:36 |
+| Southern moon | "Alexa, turn on southern hemisphere on the bedroom clock" | Turn the moon the other way up |
+| Dimming hours | "Alexa, set dim start to 10 PM on the bedroom clock" (or dim stop) | Change when Auto dims |
 
 ---
 
@@ -104,6 +107,10 @@ Alexa has two kinds of skills, and they handle commands differently.
       "color": { "hue": 0.125, "saturation": 1.0 },
       "displayMode": "AUTO",
       "backlight": 0.2,
+      "hour24": false,
+      "moonSouth": false,
+      "dimStart": 21,
+      "dimStop": 5,
       "syncRequest": 1796433870,
       "lastSync": 1796433888,
       "seen": 1796433865
@@ -113,15 +120,16 @@ Alexa has two kinds of skills, and they handle commands differently.
 ```
 
 - `power`: `OFF` sets the backlight to 0. A touch turns the screen back on (and does nothing else), and the clock reports `ON`.
-- `displayMode`: `AUTO` keeps the 21:00–05:00 dimming; `BRIGHT` and `DIM` override it until set back to `AUTO`.
+- `displayMode`: `AUTO` dims from `dimStart` until `dimStop`; `BRIGHT` and `DIM` override it until set back to `AUTO`.
 - `backlight`: 0–1 (Alexa's brightness percentage / 100); the clock keeps it at 0.02 or more.
+- `hour24`, `moonSouth`: true or false. `dimStart`, `dimStop`: hours, 0–23; the same hour for both means it never dims. Their starting values are in `config.py`. The clock saves each one with the `config.py` value at the time, so a later edit to `config.py` wins.
 - `color`: hue and saturation 0–1, to match the HSV pens in `main.py` (Alexa sends hue in degrees). Edge swipes still step through the four presets and report the new color.
 - `syncRequest`: a new value (the Lambda uses the current Unix time) makes the clock sync with NTP now; it reports `lastSync` after every good sync.
 - `seen`: refreshed every 5 minutes. The Lambda treats the clock as offline once it's 15 minutes old.
 - `update`, `version`, `updateStatus`, `updateError`: over-the-air updates, set by `tools/publish_update.py` rather than the Lambda (README, *Updating over Wi-Fi*). No IoT policy change is needed: they travel on the same shadow topics.
 - **Desired holds only changes on their way.** Whenever the clock applies or reports a field, it also sets that field's desired value to null. A desired value equal to the reported one makes no delta and stays, harmlessly.
 - **Deltas hold only what changed:** a new hue arrives as `{"color": {"hue": 0.66}}`, so the clock merges it with its current color.
-- The clock saves power, color, display mode and backlight in `settings.json`, so they survive a restart. After a restart the screen is on for the setup screens, then a saved "off" applies.
+- The clock saves power, color, display mode, backlight and the four settings above in `settings.json`, so they survive a restart. After a restart the screen is on for the setup screens, then a saved "off" applies.
 - The first `get` on a new thing answers 404; the clock's first report creates the shadow.
 
 ### MQTT topics used by the clock
@@ -142,6 +150,8 @@ Two endpoints:
 - `Alexa.BrightnessController`: `brightness` (backlight)
 - `Alexa.ColorController`: `color`
 - `Alexa.ModeController`, instance `Clock.DisplayMode`, friendly name "Display", values `Auto`, `Bright`, `Dim`
+- `Alexa.ToggleController`, instances `Clock.Hour24` ("Twenty four hour time") and `Clock.MoonSouth` ("Southern hemisphere"): `toggleState`
+- `Alexa.RangeController`, instances `Clock.DimStart` ("Dim start") and `Clock.DimStop` ("Dim stop"): `rangeValue`, 0–23, with a preset named for each hour ("9 PM")
 - `Alexa.EndpointHealth`: `connectivity` (from IoT lifecycle/shadow timestamp)
 - `Alexa` (base interface)
 
@@ -169,7 +179,7 @@ Example ModeController capability in the discovery response:
 
 ### The Lambda
 
-TypeScript (in the author's infrastructure repo), with 12 vitest tests beside it, bundled by esbuild (nodejs26.x, arm64). It uses `@aws-sdk/client-iot-data-plane`, which the Lambda runtime provides.
+TypeScript (in the author's infrastructure repo), with vitest tests beside it, bundled by esbuild (nodejs26.x, arm64). It uses `@aws-sdk/client-iot-data-plane`, which the Lambda runtime provides.
 
 | Directive | What it does |
 |---|---|
@@ -180,6 +190,8 @@ TypeScript (in the author's infrastructure repo), with 12 vitest tests beside it
 | `Alexa.BrightnessController` (set, adjust) | `desired.backlight` = percent / 100, and `power` = `ON` |
 | `Alexa.ColorController` / `SetColor` | `desired.color` = hue / 360, saturation |
 | `Alexa.ModeController` / `SetMode` (`Clock.DisplayMode`) | `desired.displayMode` |
+| `Alexa.ToggleController` (on, off) | `desired.hour24` or `desired.moonSouth` = true / false |
+| `Alexa.RangeController` (set, adjust) | `desired.dimStart` or `desired.dimStop`; adjusting wraps around midnight |
 | `Alexa.SceneController` / `Activate` (Clock Sync) | `desired.syncRequest` = now |
 
 - It answers straight away with the new values; the clock applies them within a couple of seconds.
@@ -276,6 +288,9 @@ Nothing is published: a skill in development works on its developer's own Echo d
 - "Alexa, turn off the bedroom clock" (touch the screen to turn it back on)
 - "Alexa, set the bedroom clock to 50 percent"
 - "Alexa, set the bedroom clock display to dim" / "…to auto"
+- "Alexa, turn on twenty four hour time on the bedroom clock"
+- "Alexa, turn on southern hemisphere on the bedroom clock"
+- "Alexa, set dim start to 10 PM on the bedroom clock" / "…dim stop to 6 AM…"
 - "Alexa, turn on clock sync"
 
 If something doesn't work, the Lambda logs every directive to `/aws/lambda/alexa-smart-home` in us-east-1, and the clock prints `alexa:` lines over USB.

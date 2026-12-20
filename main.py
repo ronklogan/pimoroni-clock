@@ -2,10 +2,12 @@
 # NAME Bedroom Clock
 # DESC Bedroom clock
 
+import boot  # first: installs a waiting update, or rolls back a bad one
 import math
 from array import array
 import asyncio
 import alexa
+import config
 import sys
 import time
 import machine
@@ -28,8 +30,6 @@ PADDING = 10
 COLON_PADDING = 25
 
 DIMMED_VALUE = 0.4
-DIM_HOUR_ON = 21
-DIM_HOUR_OFF = 5
 
 SHADOW_VALUE = 0.3
 SHADOW_OFFSET = 5
@@ -113,6 +113,11 @@ dimmed = False
 #   power_on     False: Alexa turned the screen off (a touch turns it on)
 #   display_mode "AUTO" dims overnight (is_dim_hour); "BRIGHT" and "DIM" stay
 #   backlight    screen brightness while on, 0-1
+#   hour24       24-hour time
+#   moon_south   the moon as seen from the southern hemisphere
+#   dim_start, dim_stop   the hours "AUTO" starts and stops dimming, 0-23
+# The last four start out as config.py says. Once saved they stay, until
+# config.py is changed (saved_option).
 DISPLAY_MODES = ("AUTO", "BRIGHT", "DIM")
 DEFAULT_BACKLIGHT = 0.2
 MIN_BACKLIGHT = 0.02
@@ -120,6 +125,14 @@ color = COLORS[0][:2]
 power_on = True
 display_mode = "AUTO"
 backlight = DEFAULT_BACKLIGHT
+HOUR_24 = bool(getattr(config, "HOUR_24", False))
+MOON_SOUTH = bool(getattr(config, "MOON_SOUTH", False))
+DIM_START = getattr(config, "DIM_START", 21)
+DIM_STOP = getattr(config, "DIM_STOP", 5)
+hour24 = HOUR_24
+moon_south = MOON_SOUTH
+dim_start = DIM_START
+dim_stop = DIM_STOP
 voice = None                # the alexa.Alexa, once the clock starts
 update_request = None       # an over-the-air update Alexa's shadow asked for
 
@@ -131,8 +144,16 @@ def set_color(hue, sat):
     pen_dimmed = display.create_pen_hsv(hue, sat, DIMMED_VALUE)
     pen_shadow = display.create_pen_hsv(hue, sat, SHADOW_VALUE)
 
+def saved_option(saved, name, default):
+    # An option's saved [value, what config.py said at the time], unless
+    # config.py (default) has been changed since; then config.py wins
+    option = saved.get(name)
+    if isinstance(option, list) and len(option) == 2 and option[1] == default:
+        return option[0]
+    return default
+
 def load_display():
-    global power_on, display_mode, backlight
+    global power_on, display_mode, backlight, hour24, moon_south, dim_start, dim_stop
     saved = timezone.load_settings().get("display", {})
     try:
         set_color(float(saved["color"][0]), float(saved["color"][1]))
@@ -143,11 +164,19 @@ def load_display():
         display_mode = saved["mode"]
     if isinstance(saved.get("backlight"), (int, float)):
         backlight = min(1.0, max(MIN_BACKLIGHT, saved["backlight"]))
+    hour24 = saved_option(saved, "hour24", HOUR_24)
+    moon_south = saved_option(saved, "moonSouth", MOON_SOUTH)
+    dim_start = saved_option(saved, "dimStart", DIM_START)
+    dim_stop = saved_option(saved, "dimStop", DIM_STOP)
 
 def save_display():
     settings = timezone.load_settings()
     settings["display"] = {"color": list(color), "power": "ON" if power_on else "OFF",
-                           "mode": display_mode, "backlight": backlight}
+                           "mode": display_mode, "backlight": backlight,
+                           "hour24": [hour24, HOUR_24],
+                           "moonSouth": [moon_south, MOON_SOUTH],
+                           "dimStart": [dim_start, DIM_START],
+                           "dimStop": [dim_stop, DIM_STOP]}
     timezone.save_settings(settings)
 
 def apply_backlight():
@@ -157,7 +186,9 @@ def display_state():
     # what the clock shows, in alexa.py's shadow fields
     return {"power": "ON" if power_on else "OFF",
             "color": {"hue": round(color[0], 3), "saturation": round(color[1], 3)},
-            "displayMode": display_mode, "backlight": round(backlight, 3)}
+            "displayMode": display_mode, "backlight": round(backlight, 3),
+            "hour24": hour24, "moonSouth": moon_south,
+            "dimStart": dim_start, "dimStop": dim_stop}
 
 load_display()
 presto.set_backlight(backlight)  # on for the setup screens, even if Alexa turned it off
@@ -247,9 +278,9 @@ if online():
         if first_run and detected:
             timezone.set_zone(detected, timezone.load_zones()["zones"][detected])
         elif first_run:
-            tz_picker.run(presto, required=True)
+            tz_picker.run(presto, required=True, hour24=hour24)
         elif detected and detected != timezone.load().zone:
-            tz_picker.run(presto, show_time=time_known)
+            tz_picker.run(presto, show_time=time_known, hour24=hour24)
 else:
     next_sync = 0  # no Wi-Fi yet: sync as soon as the saved network is back
     tz_picker.run(presto, required=first_run, show_time=False)
@@ -336,8 +367,8 @@ def box_left(tens_digits):
     return int(left) - 1
 
 # Blanking boxes cover every pixel the digits can reach, offsets included.
-# The hour's tens digit is only ever "1"; the minutes' tens digit is 0-5.
-HOUR_BOX_LEFT = box_left("1")
+# The hour's tens digit is 0-2 (in 24-hour time); the minutes' is 0-5.
+HOUR_BOX_LEFT = box_left("012")
 MINUTE_BOX_LEFT = box_left("012345")
 
 # (x, y, w, h); inside the seconds ring, so clearing a box never cuts it
@@ -372,6 +403,8 @@ def draw_digits(digits, baseline):
     vector.set_transform(transform)
 
 def hour_text(hour):
+    if hour24:
+        return "{:02d}".format(hour)
     return "{:>2}".format((hour % 12) or 12)
 
 def minute_text(minute):
@@ -775,7 +808,7 @@ def draw_moon():
     width, height = moon_picture.size
     center_y = int(COLON_BASELINE - colon_height / 2)
     if PANEL_X + DAY_INDENT + width <= COLON_BOX_LEFT and center_y + height // 2 <= HEIGHT - RING_CLEAR:
-        moon_picture.draw(PANEL_X + DAY_INDENT, center_y, dimmed, color)
+        moon_picture.draw(PANEL_X + DAY_INDENT, center_y, dimmed, color, moon_south)
 
 # Date panel (top left): weekday, a big day number, the month, in the
 # digits' color and sized to read from across the room. Baselines are
@@ -830,7 +863,8 @@ def set_time_screen():
     # No network, so ask for the time and date: a title and how-to, then a
     # time line ("12:00 PM") and a date line ("Dec 2, 2026"), then Done.
     # Drag any number down (later) or up (earlier); a flick keeps it rolling,
-    # like the time zone list. Tap AM/PM to switch it.
+    # like the time zone list. Tap AM/PM to switch it (there's none in
+    # 24-hour time).
     global first_render, time_known
     year, month, day, hour, minute = get_local_time()[:5]
     v = {"year": min(MAX_YEAR, max(MIN_YEAR, year)), "month": month,
@@ -851,6 +885,9 @@ def set_time_screen():
     done_box = (CX - 100, HEIGHT - 90, 200, 76)
 
     def time_parts():
+        if hour24:
+            return [("hour", hour_text(v["hour"]), minute_w, 6), (None, ":", None, 6),
+                    ("minute", minute_text(v["minute"]), minute_w, 0)]
         hour12 = v["hour"] % 12 or 12
         am_pm = "PM" if v["hour"] >= 12 else "AM"
         return [("hour", str(hour12), hour_w, 6), (None, ":", None, 6),
@@ -944,8 +981,10 @@ def set_time_screen():
         display.clear()
         screen.center_text("Set the time", CX, 34, 3, screen.ACCENT)
         y = 74
-        for line in screen.wrap("Drag a number up or down to change it. Tap AM/PM to switch.",
-                                WIDTH - 60, 2):
+        how_to = "Drag a number up or down to change it."
+        if not hour24:
+            how_to += " Tap AM/PM to switch."
+        for line in screen.wrap(how_to, WIDTH - 60, 2):
             screen.center_text(line, CX, y, 2, screen.DIM)
             y += 26
         draw_line(True)
@@ -1046,17 +1085,24 @@ def set_time_screen():
         presto.update()
 
 def is_dim_hour(hour):
-    return hour < DIM_HOUR_OFF or DIM_HOUR_ON <= hour
+    if dim_start <= dim_stop:  # within one day, or never (the same hour)
+        return dim_start <= hour < dim_stop
+    return hour >= dim_start or hour < dim_stop  # past midnight
 
 def dim_now(hour):
     if display_mode == "AUTO":
         return is_dim_hour(hour)
     return display_mode == "DIM"
 
+def is_hour(value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and 0 <= value <= 23 and value == int(value))
+
 def apply_alexa(fields):
     # Apply desired shadow fields from Alexa (alexa.py). Returns the fields
     # applied, with their new values; bad or unknown ones are left out.
     global power_on, display_mode, backlight, first_render, next_sync, update_request
+    global hour24, moon_south, dim_start, dim_stop
     applied = {}
     number = (int, float)
     value = fields.get("power")
@@ -1078,6 +1124,18 @@ def apply_alexa(fields):
     if isinstance(value, number):
         backlight = min(1.0, max(MIN_BACKLIGHT, value))
         applied["backlight"] = round(backlight, 3)
+    value = fields.get("hour24")
+    if isinstance(value, bool):
+        hour24 = applied["hour24"] = value
+    value = fields.get("moonSouth")
+    if isinstance(value, bool):
+        moon_south = applied["moonSouth"] = value
+    value = fields.get("dimStart")
+    if is_hour(value):
+        dim_start = applied["dimStart"] = int(value)
+    value = fields.get("dimStop")
+    if is_hour(value):
+        dim_stop = applied["dimStop"] = int(value)
     value = fields.get("syncRequest")
     if isinstance(value, number):
         next_sync = 0  # the sync task syncs right away
@@ -1213,7 +1271,7 @@ async def touch_task():
                     if wifi_setup.run(presto):
                         next_sync = 0  # the sync task sets the time right away
                 elif picked == "timezone":
-                    if tz_picker.run(presto):
+                    if tz_picker.run(presto, hour24=hour24):
                         tz = timezone.load()
                 first_render = True
         await asyncio.sleep_ms(TOUCH_MS)

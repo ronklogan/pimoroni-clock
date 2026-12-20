@@ -1,4 +1,4 @@
-"""Checks the moon picture's tinting in moon.py, on a computer (not the Presto).
+"""Checks the moon picture's tinting and drawing in moon.py, on a computer (not the Presto).
 
     python3 -m unittest discover tests      (from the repo root)
 
@@ -100,6 +100,20 @@ class MoonTests(unittest.TestCase):
         r, g, b = unpack(picture.bright)
         self.assertTrue(r > 200 and b < 40, (r, g, b))
         self.assertEqual(picture.color, (0.0, 1.0))
+
+    def test_south_turns_the_picture_around(self):
+        size = moon.SIZE
+        shots = []
+        for south in (False, True):
+            picture = self.make()
+            # every pixel its own color, in its own colors (no tint)
+            picture.bright = b"".join(i.to_bytes(2, "big") for i in range(size * size))
+            picture.color = (0.0, 0.0)
+            picture.draw(20, 100, False, (0.0, 0.0), south)
+            rows = [picture.frame[(100 - size // 2 + y) * 960 + 40:][:size * 2] for y in range(size)]
+            shots.append([bytes(r[i:i + 2]) for r in rows for i in range(0, size * 2, 2)])
+            self.assertEqual(sum(1 for b in picture.frame if b), sum(1 for b in picture.bright if b))
+        self.assertEqual(shots[1], shots[0][::-1])
 
 
 if __name__ == "__main__":
