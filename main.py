@@ -798,8 +798,9 @@ def update_ring(minute, second, full=False):
         draw_ring(ring_pos, pos, get_ring_pens() if filling else BLACK_PENS)
     ring_pos, ring_filling = pos, filling
 
-# Moon picture (bottom left): level with the colon, its left edge lined up
-# with the day number's, in the digits' color. Shown while it's fresh; see moon.py.
+# Moon picture (bottom left): level with the colon, in the digits' color.
+# Shown while it's fresh; see moon.py.
+MOON_X = 36  # left edge
 moon_picture = moon.Moon(display)
 
 def draw_moon():
@@ -807,22 +808,27 @@ def draw_moon():
         return
     width, height = moon_picture.size
     center_y = int(COLON_BASELINE - colon_height / 2)
-    if PANEL_X + DAY_INDENT + width <= COLON_BOX_LEFT and center_y + height // 2 <= HEIGHT - RING_CLEAR:
-        moon_picture.draw(PANEL_X + DAY_INDENT, center_y, dimmed, color, moon_south)
+    if MOON_X + width <= COLON_BOX_LEFT and center_y + height // 2 <= HEIGHT - RING_CLEAR:
+        moon_picture.draw(MOON_X, center_y, dimmed, color, moon_south)
 
 # Date panel (top left): weekday, a big day number, the month, in the
-# digits' color and sized to read from across the room. Baselines are
-# chosen to center the block in the top half with 16 px gaps.
-PANEL_X = 22
-DAY_INDENT = 14  # the day number sits a little in from the names
+# digits' color and sized to read from across the room. Each line is
+# centered on PANEL_CX. Baselines are chosen to center the block in the top
+# half with 16 px gaps.
+PANEL_CX = 120  # the middle of the top left quarter
+
+def center_line(vec, s, baseline):
+    # center the shape itself: x is the space the font leaves to its left
+    x, _, width, _ = vec.measure_text(s)
+    vec.text(s, int(PANEL_CX - x - width / 2 + 0.5), baseline)
 
 def draw_aux(month, day, weekday):
     display.set_pen(BLACK_PEN)
     display.clear()
     display.set_pen(get_pen())
-    label_vector.text(WEEKDAYS[weekday], PANEL_X, 71)
-    day_vector.text(str(day), PANEL_X + DAY_INDENT, 169)
-    label_vector.text(MONTHS[month], PANEL_X, 208)
+    center_line(label_vector, WEEKDAYS[weekday], 71)
+    center_line(day_vector, str(day), 169)
+    center_line(label_vector, MONTHS[month], 208)
     draw_moon()
 
 def adjust_ambient(second):
